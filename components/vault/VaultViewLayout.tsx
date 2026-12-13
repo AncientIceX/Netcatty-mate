@@ -456,12 +456,12 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
   const [isMoveHostsOpen, setIsMoveHostsOpen] = React.useState(false);
   const [moveTargetGroup, setMoveTargetGroup] = React.useState("");
   const [isSidebarResizing, setIsSidebarResizing] = React.useState(false);
-  const [phone, setPhone] = React.useState(() => typeof window !== 'undefined' && !!window.__netcattyMobileMode && window.innerWidth < 768);
+  const [phone, setPhone] = React.useState(() => typeof window !== 'undefined' && !!window.__netcattyMobileMode && window.innerWidth < 1024);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const sidebarCollapsed = !phone && desktopCollapsed;
   React.useEffect(() => {
     if (!window.__netcattyMobileMode) return;
-    const resize = () => { setPhone(window.innerWidth < 768); setMenuOpen(false); };
+    const resize = () => { setPhone(window.innerWidth < 1024); setMenuOpen(false); };
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
@@ -902,7 +902,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               dataSection="vault-hosts-header"
             >
               <VaultHeaderSearch
-                placeholder={phone ? `${t("vault.nav.hosts")} / ssh user@host` : t("vault.hosts.search.placeholder")}
+                placeholder={phone ? `${t("vault.nav.hosts")} / SSH` : t("vault.hosts.search.placeholder")}
                 className="flex-1"
                 inputClassName={cn(
                   isSearchQuickConnect &&

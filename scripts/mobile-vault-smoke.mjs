@@ -20,6 +20,7 @@ try{
    localStorage.setItem('netcatty_ui_language_v1','zh-CN');
    const emit=(type,payload)=>window.__onNativeEvent(type,btoa(unescape(encodeURIComponent(JSON.stringify(payload)))));
    const dec=b=>decodeURIComponent(escape(atob(b)));
+   if(innerWidth===360 || innerWidth===844) localStorage.setItem('netcatty_hosts_v1',JSON.stringify(Array.from({length:8},(_,i)=>({id:'host-'+i,label:'测试主机-'+i+'-超长名称用于检查手机窄屏显示',hostname:'demo-'+i+'.example.invalid',port:22,username:'test',protocol:'ssh',tags:[]}))));
    window.NativeBridge={getVersionNameSync:()=>version,
     startLocalShell:(reqId,sessionId)=>{window.__sid=sessionId;emit('ssh_connected',{reqId,sessionId});setTimeout(()=>window.__onTerminalBytesB64(sessionId,btoa('fixture$ ')),50);},
     writeTerminalBytesB64:(id,b64)=>window.__writes.push(dec(b64)),
@@ -35,7 +36,8 @@ try{
    await shot('home');
    console.log(width,await page.evaluate(()=>[document.body.innerText.slice(0,120),document.querySelector('[data-section=vault-view]')?.dataset.phone]));
    assert.equal(await page.evaluate(async()=>(await window.netcatty.getAppInfo()).version),version);
-   if(width<768){
+   if(width===360 || width===844) assert.ok((await page.locator('body').innerText()).includes('测试主机-0'));
+   if(width<1024){
     const nav=page.locator('.phone-vault-nav');await nav.waitFor({timeout:2500});
     const main=await page.locator('[data-section=vault-main]').boundingBox();assert.ok(main.width>=width-12);
     const header=page.locator('[data-section=vault-hosts-header]');
