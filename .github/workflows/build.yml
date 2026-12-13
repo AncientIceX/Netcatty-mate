@@ -204,8 +204,10 @@ jobs:
       - name: Download JSch 0.2.21 & BouncyCastle 1.79 Libraries
         run: |
           mkdir -p build_libs
-          curl -fsSL https://repo.maven.apache.org/maven2/com/github/mwiede/jsch/0.2.21/jsch-0.2.21.jar -o build_libs/jsch.jar
-          curl -fsSL https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/1.79/bcprov-jdk18on-1.79.jar -o build_libs/bcprov.jar
+          curl -fsSL --max-time 60 https://repo.maven.apache.org/maven2/com/github/mwiede/jsch/0.2.21/jsch-0.2.21.jar -o build_libs/jsch.jar || curl -fsSL --retry 2 https://maven-central.storage-download.googleapis.com/maven2/com/github/mwiede/jsch/0.2.21/jsch-0.2.21.jar -o build_libs/jsch.jar
+          printf '%s  %s\n' 2330df0841be84eefa7c6ba4b5a2c98faa153855c80a5af418fdedacc2a4bc5b build_libs/jsch.jar | sha256sum -c -
+          curl -fsSL --max-time 60 https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/1.79/bcprov-jdk18on-1.79.jar -o build_libs/bcprov.jar || curl -fsSL --retry 2 https://maven-central.storage-download.googleapis.com/maven2/org/bouncycastle/bcprov-jdk18on/1.79/bcprov-jdk18on-1.79.jar -o build_libs/bcprov.jar
+          printf '%s  %s\n' 0d81ecc3124536b539bce9aa3fe9621b7f84c9cee371b635a5b31c78b79ab1da build_libs/bcprov.jar | sha256sum -c -
           ls -lh build_libs/
 
       - name: Execute production terminal output gate concurrency test
@@ -216,7 +218,8 @@ jobs:
 
       - name: Execute native encrypted backup store integration
         run: |
-          curl -fsSL https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/json.jar"
+          curl -fsSL --max-time 60 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/json.jar" || curl -fsSL --retry 2 https://maven-central.storage-download.googleapis.com/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/json.jar"
+          printf '%s  %s\n' 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed "$RUNNER_TEMP/json.jar" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/backup-classes"
           javac -source 8 -target 8 -cp "$RUNNER_TEMP/json.jar" -d "$RUNNER_TEMP/backup-classes" android/src/de/newaii/netcatty/VaultBackups.java scripts/VaultBackupsIntegration.java
           java -cp "$RUNNER_TEMP/backup-classes:$RUNNER_TEMP/json.jar" VaultBackupsIntegration "$RUNNER_TEMP/backup-fixture"
