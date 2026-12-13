@@ -89,6 +89,7 @@ interface AndroidNativeBridge {
 
   // Local Sandbox FS
   getHomeDirSync(): string;
+  getVersionNameSync?(): string;
   listLocalFiles(dirPath: string): string;
   statLocalFileSync(filePath: string): string;
   readLocalFileB64(filePath: string, maxBytes: number): string;
@@ -2853,7 +2854,7 @@ export function installAndroidBridgePolyfill(): void {
 
     getAppInfo: async () => ({
       name: 'Netcatty Mate Mobile',
-      version: '3.1.4',
+      version: getNative()?.getVersionNameSync?.() || 'unknown',
       platform: 'android',
       arch: 'arm64-v8a',
       electron: 'Android WebView + JSch 0.2.21',

@@ -339,7 +339,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
     shouldHideEmptyRootHostsSection,
     showRecentHosts,
     hostClickBehavior,
-    sidebarCollapsed,
+    sidebarCollapsed: desktopCollapsed,
     sidebarWidth,
     snippetPackages,
     snippets,
@@ -456,6 +456,23 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
   const [isMoveHostsOpen, setIsMoveHostsOpen] = React.useState(false);
   const [moveTargetGroup, setMoveTargetGroup] = React.useState("");
   const [isSidebarResizing, setIsSidebarResizing] = React.useState(false);
+  const [phone, setPhone] = React.useState(() => typeof window !== 'undefined' && !!window.__netcattyMobileMode && window.innerWidth < 768);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const sidebarCollapsed = !phone && desktopCollapsed;
+  React.useEffect(() => {
+    if (!window.__netcattyMobileMode) return;
+    const resize = () => { setPhone(window.innerWidth < 768); setMenuOpen(false); };
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); setMenuOpen(false); }
+    };
+    window.addEventListener('keydown', dismiss, true);
+    return () => window.removeEventListener('keydown', dismiss, true);
+  }, [menuOpen]);
   const keyListRef = React.useRef(keys);
   keyListRef.current = keys;
   const newHostActionsRef = React.useRef<HTMLDivElement>(null);
@@ -556,7 +573,16 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
       ref={rootRef}
       className="absolute inset-0 min-h-0 flex bg-secondary"
       data-section="vault-view"
+      data-phone={phone || undefined}
     >
+      {phone && <nav className="phone-vault-nav border-t bg-background">
+        <button aria-pressed={currentSection === 'hosts'} onClick={() => { setCurrentSection('hosts'); setSelectedGroupPath(null); }}><LayoutGrid size={20}/>{t('vault.nav.hosts')}</button>
+        <button aria-pressed={currentSection === 'keys'} onClick={() => setCurrentSection('keys')}><Key size={20}/>{t('vault.nav.keychain')}</button>
+        <button onClick={() => onCreateLocalTerminal()}><TerminalSquare size={20}/>{t('common.terminal')}</button>
+        <button aria-pressed={currentSection === 'snippets'} onClick={() => setCurrentSection('snippets')}><FileCode size={20}/>{t('vault.nav.scripts')}</button>
+        <button aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><span className="text-lg leading-5">•••</span>{t('common.more')}</button>
+      </nav>}
+      {phone && menuOpen && <button aria-label={t('common.close')} className="absolute inset-0 z-40 bg-black/40" onClick={() => setMenuOpen(false)}/>}
       {/* Sidebar */}
       <TooltipProvider delayDuration={100}>
         <div
@@ -568,6 +594,8 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
           )}
           style={{ width: effectiveSidebarWidth }}
           data-section="vault-sidebar"
+          data-open={menuOpen || undefined}
+          onClick={phone ? e => { if ((e.target as HTMLElement).closest('button')) setMenuOpen(false); } : undefined}
         >
           <div
             className={cn(
@@ -579,7 +607,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               <TooltipTrigger asChild>
                 <button
                   aria-label={sidebarCollapsed ? t("vault.sidebar.expand") : t("vault.sidebar.collapse")}
-                  onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+                  onClick={() => phone ? setMenuOpen(false) : setSidebarCollapsed(!sidebarCollapsed)}
                   className="flex items-center gap-2.5 hover:opacity-80 transition-opacity"
                 >
                   <AppLogo className="h-8 w-8 flex-shrink-0" />
@@ -874,7 +902,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
               dataSection="vault-hosts-header"
             >
               <VaultHeaderSearch
-                placeholder={t("vault.hosts.search.placeholder")}
+                placeholder={phone ? `${t("vault.nav.hosts")} / ssh user@host` : t("vault.hosts.search.placeholder")}
                 className="flex-1"
                 inputClassName={cn(
                   isSearchQuickConnect &&
@@ -1014,6 +1042,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                   </div>
                   {/* Fixed w-44 flex-shrinks the shell icon when the label is longer than the siblings. */}
                   <DropdownContent className="flex w-max min-w-44 flex-col" align="end" alignToParent>
+                    {phone && <Button variant="ghost" className="justify-start gap-2" onClick={() => setIsSerialModalOpen(true)}><Usb size={14}/>{t('serial.button')}</Button>}
                     <Button
                       variant="ghost"
                       className="justify-start gap-2"
@@ -1057,6 +1086,7 @@ export function VaultViewLayout({ ctx }: { ctx: VaultViewLayoutContext }) {
                 the host details / new-host aside panel is open, freeing
                 horizontal space for the panel. */}
               <div
+                hidden={phone}
                 ref={sessionActionsRef}
                 className={cn(
                   "flex items-center gap-3 overflow-hidden transition-[max-width,opacity,margin] duration-200 ease-in-out",

@@ -86,6 +86,7 @@ jobs:
           cp "$RUNNER_TEMP/fixed-terminal-view.tsx" components/terminal/TerminalView.tsx
           npm run build
           node scripts/mobile-terminal-input-smoke.mjs
+          node scripts/mobile-vault-smoke.mjs
           # Build the shipping bundle without the read-only buffer test hook.
           npm run build
           if [ "${{ inputs.flow_only }}" = "true" ]; then
@@ -285,27 +286,30 @@ jobs:
             --ks-key-alias netcattykey \
             --ks-pass env:ANDROID_SIGNING_PASSWORD \
             --key-pass env:ANDROID_SIGNING_PASSWORD \
-            --out dist_apk/Netcatty-Mate-v3.3.1-Android.apk \
+            --out dist_apk/Netcatty-Mate-v3.3.2-Android.apk \
             build_apk/aligned.apk
 
-          ls -lh dist_apk/Netcatty-Mate-v3.3.1-Android.apk
+          ls -lh dist_apk/Netcatty-Mate-v3.3.2-Android.apk
 
       - name: Verify APK signature and publish build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: netcatty-mate-android-v3.3.1
+          name: netcatty-mate-android-v3.3.2
           path: dist_apk/*.apk
 
       - name: Verify signed APK
         run: |
           BUILD_TOOLS=$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
-          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose --print-certs dist_apk/Netcatty-Mate-v3.3.1-Android.apk
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose --print-certs dist_apk/Netcatty-Mate-v3.3.2-Android.apk
 
-      - name: Publish GitHub Release v3.3.1
+      - name: Publish GitHub Release v3.3.2
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist_apk/Netcatty-Mate-v3.3.1-Android.apk \
+          VERSION=$(python3 -c 'import xml.etree.ElementTree as ET;print(ET.parse("android/AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          test -f "dist_apk/Netcatty-Mate-v$VERSION-Android.apk"
+          gh release create "$GITHUB_REF_NAME" dist_apk/Netcatty-Mate-v3.3.2-Android.apk \
             -R AncientIceX/Netcatty-mate --draft=false --prerelease=false \
-            --verify-tag --title "Netcatty Mate v3.3.1" --notes-file android/RELEASE-v3.3.1.md
+            --verify-tag --title "Netcatty Mate v3.3.2" --notes-file android/RELEASE-v3.3.2.md

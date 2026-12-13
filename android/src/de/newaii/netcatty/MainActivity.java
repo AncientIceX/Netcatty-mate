@@ -1923,6 +1923,12 @@ public class MainActivity extends Activity {
                             int color = Color.parseColor(hexColor);
                             window.setStatusBarColor(color);
                             window.setNavigationBarColor(color);
+                            android.view.View decor = window.getDecorView();
+                            int flags = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                            if (android.os.Build.VERSION.SDK_INT >= 26) flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                            boolean light = Color.luminance(color) > 0.45;
+                            int oldFlags = decor.getSystemUiVisibility();
+                            decor.setSystemUiVisibility(light ? oldFlags | flags : oldFlags & ~flags);
                         }
                     } catch (Exception ignored) {}
                 }
@@ -3221,6 +3227,15 @@ public class MainActivity extends Activity {
         // =====================================================================
         // 8. Local File System API (Android Sandbox Storage)
         // =====================================================================
+        @JavascriptInterface
+        public String getVersionNameSync() {
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                return "";
+            }
+        }
+
         @JavascriptInterface
         public String getHomeDirSync() {
             return getFilesDir().getAbsolutePath();
