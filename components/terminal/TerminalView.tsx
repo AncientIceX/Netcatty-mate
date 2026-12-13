@@ -541,6 +541,40 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
     const appMode = termRef.current?.modes.applicationCursorKeysMode === true;
     sendMobileKey(appMode ? `\x1bO${dir}` : `\x1b[${dir}`);
   }, [sendMobileKey, termRef]);
+  const repeatTimer = useRef<number | undefined>(undefined);
+  const blockArrowClick = useRef(false);
+  const stopArrow = useCallback(() => {
+    window.clearTimeout(repeatTimer.current);
+    repeatTimer.current = undefined;
+  }, []);
+  useEffect(() => {
+    if (!isMobileTouch || !isVisible || status !== 'connected') return;
+    window.addEventListener('blur', stopArrow);
+    document.addEventListener('visibilitychange', stopArrow);
+    return () => {
+      stopArrow();
+      window.removeEventListener('blur', stopArrow);
+      document.removeEventListener('visibilitychange', stopArrow);
+    };
+  }, [isMobileTouch, isVisible, sessionId, status, stopArrow]);
+  const holdArrow = (e: React.PointerEvent<HTMLButtonElement>, dir: 'A' | 'B' | 'C' | 'D') => {
+    if (!e.isPrimary || e.button !== 0 || !isVisible) return;
+    stopArrow();
+    blockArrowClick.current = false;
+    const button = e.currentTarget;
+    button.setPointerCapture(e.pointerId);
+    const tick = () => {
+      if (!button.isConnected || document.hidden || !button.hasPointerCapture(e.pointerId)) return;
+      if (!blockArrowClick.current) sendArrow(dir);
+      else {
+        const mode = termRef.current?.modes.applicationCursorKeysMode;
+        window.netcatty?.writeToSession?.(sessionId, `\x1b${mode ? 'O' : '['}${dir}`);
+      }
+      blockArrowClick.current = true;
+      repeatTimer.current = window.setTimeout(tick, 90);
+    };
+    repeatTimer.current = window.setTimeout(tick, 400);
+  };
   // Context menu only needs a snapshot at open; avoid selection state lifting into Terminal.
   const [contextMenuHasSelection, setContextMenuHasSelection] = useState(false);
   const isNetworkDevice = host.deviceType === 'network'
@@ -1578,6 +1612,7 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
               { label: '-', seq: '-' },
               { label: '|', seq: '|' },
               { label: '~', seq: '~' },
+              ...[':', '_', '=', '&', '>', '$', '*'].map(label => ({ label, seq: label })),
               { label: 'HOME', seq: '\x1b[H' },
               { label: 'END', seq: '\x1b[F' },
               { label: 'PGUP', seq: '\x1b[5~' },
@@ -1596,7 +1631,21 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
                   aria-label={k.title ?? k.label}
                   aria-pressed={k.toggle ? isActive : undefined}
                   data-mobile-key={k.label}
-                  onClick={() => {
+                  onPointerDown={(e: React.PointerEvent<HTMLButtonElement>) => { if (k.arrow) holdArrow(e, k.arrow); }}
+                  onPointerUp={stopArrow}
+                  onPointerCancel={stopArrow}
+                  onLostPointerCapture={stopArrow}
+                  onPointerMove={(e: React.PointerEvent<HTMLButtonElement>) => {
+                    if (!k.arrow || repeatTimer.current === undefined) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+                      blockArrowClick.current = true;
+                      stopArrow();
+                    }
+                  }}
+                  onContextMenu={(e: React.MouseEvent<HTMLButtonElement>) => { if (k.arrow) e.preventDefault(); }}
+                  onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                    if (k.arrow && e.detail && blockArrowClick.current) return;
                     if (k.action === 'keyboard') {
                       focusTerminalInput();
                       return;
@@ -1613,7 +1662,7 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
                     else if (k.seq) sendMobileKey(k.seq);
                   }}
                   className={cn(
-                    "shrink-0 min-w-[40px] px-2 h-9 rounded-md text-[12px] font-mono font-semibold border transition-colors",
+                    "shrink-0 min-w-[44px] px-2 h-11 rounded-md text-[12px] font-mono font-semibold border transition-colors",
                     isActive
                       ? "bg-primary text-primary-foreground border-primary"
                       : "border-current/20 bg-current/10 active:bg-current/25",
@@ -1633,7 +1682,7 @@ function TerminalViewInner({ ctx, isPaneMagnified = false }: { ctx: TerminalView
               type="button"
               tabIndex={-1}
               onClick={() => setIsComposeBarOpen(!isComposeBarOpen)}
-              className="shrink-0 min-w-[40px] px-2 h-9 rounded-md text-[12px] font-mono font-semibold border"
+              className="shrink-0 min-w-[44px] px-2 h-11 rounded-md text-[12px] font-mono font-semibold border"
               style={{
                 color: effectiveTheme.colors.foreground,
                 backgroundColor: 'color-mix(in srgb, currentColor 12%, transparent)',

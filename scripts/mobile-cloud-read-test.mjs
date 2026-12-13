@@ -11,6 +11,8 @@ const auth='Basic '+Buffer.from('用户:密 码:@!雪','utf8').toString('base64'
 const server=createServer((req,res)=>{
  requests.push({method:req.method,path:req.url,authenticated:req.headers.authorization===auth});
  if(req.headers.authorization!==auth){res.writeHead(401,{'WWW-Authenticate':'Basic realm="fixture", charset="UTF-8"'});res.end();return;}
+ if(mode==='no-probe' && req.method==='PROPFIND'){res.writeHead(405);res.end();return;}
+ if(mode==='busy'||mode==='once'){if(mode==='once')mode='ok';res.writeHead(503);res.end();return;}
  if(mode==='empty'){res.writeHead(404);res.end();return;}
  if(mode==='redirect'){res.writeHead(302,{Location:'/elsewhere'});res.end();return;}
  res.writeHead(req.method==='PROPFIND'?207:200);res.end(req.method==='PROPFIND'?'<multistatus/>':JSON.stringify({meta:{version:1},encrypted:'fixture'}));
@@ -36,6 +38,14 @@ try{
   await assert.rejects(api[method]({...config,password:'wrong'}),/认证失败.*401.*未写入云端/);
   assert.equal(requests.length,before+1,'401 must not retry');
  }
+ mode='no-probe';await api.cloudSyncWebdavInitialize(config);
+ assert.deepEqual(requests.slice(-2).map(r=>r.method),['PROPFIND','HEAD']);
+ mode='once';let start=requests.length;
+ assert.equal((await api.cloudSyncWebdavDownload(config)).syncedFile.meta.version,1);
+ assert.equal(requests.length-start,2);
+ mode='busy';start=requests.length;
+ await assert.rejects(api.cloudSyncWebdavDownload(config),/503.*重试一次/);
+ assert.equal(requests.length-start,2);
  mode='empty';await api.cloudSyncWebdavInitialize(config);assert.equal((await api.cloudSyncWebdavDownload(config)).syncedFile,null);
  mode='redirect';await assert.rejects(api.cloudSyncWebdavInitialize(config),/302/);
  const before=requests.length;

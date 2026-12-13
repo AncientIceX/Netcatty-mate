@@ -180,6 +180,33 @@ function assertWebdavReadStatus(res: any): void {
     : 'WebDAV read forbidden (HTTP 403): check read permissions. No cloud data was written.');
 }
 
+// One bounded retry for temporary gateway errors only. Never replay an auth
+// rejection or follow a redirect with the user's credentials.
+async function readDav(request: (method: string) => Promise<any>, probe: boolean) {
+  let method = probe ? 'PROPFIND' : 'GET';
+  let res = await request(method);
+  if (probe && [405, 501].includes(res?.status)) {
+    method = 'HEAD';
+    res = await request(method);
+  }
+  if ([502, 503, 504].includes(res?.status)) {
+    await new Promise(resolve => window.setTimeout(resolve, 650));
+    res = await request(method);
+  }
+  assertWebdavReadStatus(res);
+  const code = Number(res?.status) || 0;
+  if (!res?.ok && code !== 404) {
+    const zh = /^zh/i.test(navigator.language || '');
+    const hint = code >= 300 && code < 400
+      ? (zh ? '请填写重定向后的最终地址' : 'Use the final URL without redirects')
+      : !code ? (zh ? '请检查网络和证书' : 'Check network and TLS certificate')
+      : [502,503,504].includes(code) ? (zh ? '已重试一次，请稍后再试' : 'Retried once; try again later')
+      : (zh ? '请检查服务和反向代理设置' : 'Check server and proxy settings');
+    throw new Error(`WebDAV ${method} (HTTP ${code}): ${hint}`);
+  }
+  return res;
+}
+
 function cloudReadNative(): AndroidNativeBridge {
   const native = getNative();
   if (!native) throw new Error('NativeBridge unavailable');
@@ -2178,20 +2205,11 @@ export function installAndroidBridgePolyfill(): void {
       } else if (config.username || config.password) {
         headers.Authorization = `Basic ${utf8ToB64(`${config.username || ''}:${config.password || ''}`)}`;
       }
-      const res = await callNativeAsync((reqId) =>
-        native.httpFetchAsync(
-          reqId,
-          url,
-          'PROPFIND',
-          JSON.stringify(headers),
-          '',
-          Boolean(config.allowInsecure),
-        ),
-      );
-      assertWebdavReadStatus(res);
-      if (!(res?.ok || res?.status === 404)) {
-        throw new Error(res?.error || `WebDAV connection failed (HTTP ${res?.status || 0})`);
-      }
+      await readDav(method => callNativeAsync((reqId) =>
+        native.httpFetchAsync(reqId, url, method,
+          JSON.stringify(method === 'HEAD' ? { ...headers, Depth: undefined } : headers),
+          '', Boolean(config.allowInsecure)),
+      ), true);
       return { resourceId: '/netcatty-vault.json' };
     },
     cloudSyncWebdavDownload: async (config) => {
@@ -2211,19 +2229,13 @@ export function installAndroidBridgePolyfill(): void {
       } else if (config.username || config.password) {
         headers.Authorization = `Basic ${utf8ToB64(`${config.username || ''}:${config.password || ''}`)}`;
       }
-      const res = await callNativeAsync((reqId) =>
-        native.httpFetchAsync(
-          reqId,
-          url,
-          'GET',
-          JSON.stringify(headers),
-          '',
-          Boolean(config.allowInsecure),
-        ),
-      );
-      assertWebdavReadStatus(res);
+      const res = await readDav(method => callNativeAsync((reqId) =>
+        native.httpFetchAsync(reqId, url, method,
+          JSON.stringify(method === 'HEAD' ? { ...headers, Depth: undefined } : headers),
+          '', Boolean(config.allowInsecure)),
+      ), false);
       if (res?.status === 404) return { syncedFile: null };
-      if (!res?.ok) throw new Error(`WebDAV pull failed: HTTP ${res?.status}`);
+      if (res.status === 206) throw new Error('WebDAV GET: incomplete response / 仅收到部分数据');
       const text = String(res.data || '').trim();
       return { syncedFile: text ? parseWebdavSyncedFile(text) : null };
     },
