@@ -16,6 +16,7 @@ import { useCloudSync } from '../application/state/useCloudSync';
 import {
     withRestoreBarrier,
 } from '../application/localVaultBackups';
+import { getAppVaultRuntime, subscribeAppVaultRuntime } from '../application/state/appRuntimeBridge';
 import { useI18n } from '../application/i18n/I18nProvider';
 import { useOptionalSettingsFocus } from './settings/SettingsFocusContext';
 import {
@@ -716,7 +717,37 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
             const payload = await onBuildPayload();
             if (!ensureSyncablePayload(payload)) return;
             const result = await sync.syncToProvider(provider, payload, {
-                applyConvergentPayload: onApplyConvergentPayload,
+                applyConvergentPayload: !window.__netcattyMobileMode ? onApplyConvergentPayload : async (remote, commit) => {
+                    const runtime = getAppVaultRuntime();
+                    const zh = /^zh/i.test(resolvedLocale);
+                    if (!runtime?.isInitialized || !Array.isArray(remote.hosts) || !remote.hosts.length) {
+                        throw new Error(zh ? '主机库尚未就绪或云端无主机，未执行恢复' : 'Vault not ready or no remote hosts; restore skipped');
+                    }
+                    await onApplyConvergentPayload(remote, async () => {
+                        const error = new Error(zh ? '主机保存或首页刷新校验失败，请重新拉取' : 'Host storage or live vault verification failed');
+                        const matches = (rows: typeof runtime.hosts) => {
+                            const byId = new Map(rows.map(h => [h.id, h]));
+                            return rows.length === remote.hosts.length && remote.hosts.every(h => {
+                                const saved = byId.get(h.id);
+                                return saved && saved.hostname === h.hostname && saved.label === h.label;
+                            });
+                        };
+                        if (!matches(await runtime.readPersistedHosts())) throw error;
+                        await new Promise<void>((resolve, reject) => {
+                            const check = () => {
+                                const live = getAppVaultRuntime();
+                                if (!live || !matches(live.hosts)) return;
+                                unsubscribe();
+                                clearTimeout(timeout);
+                                resolve();
+                            };
+                            const unsubscribe = subscribeAppVaultRuntime(check);
+                            const timeout = setTimeout(() => { unsubscribe(); reject(error); }, 5000);
+                            check();
+                        });
+                        await commit();
+                    });
+                },
             });
 
             // Convergent sync fans out to every provider. Even if the
@@ -733,7 +764,12 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
             }
 
             if (result.success) {
-                toast.success(window.__netcattyMobileMode ? (/^zh/i.test(navigator.language) ? '云端备份已拉取恢复' : 'Cloud backup pulled and restored') : t('cloudSync.sync.success', { provider }));
+                if (window.__netcattyMobileMode) {
+                    const count = result.mergedPayload?.hosts?.length;
+                    if (!result.mergedPayloadApplied || !count) throw new Error('Restore not verified / 未确认主机恢复');
+                    window.dispatchEvent(new Event('netcatty:manual-vault-restored'));
+                    toast.success(/^zh/i.test(resolvedLocale) ? `已恢复并核对 ${count} 台主机` : `Restored and verified ${count} hosts`);
+                } else toast.success(t('cloudSync.sync.success', { provider }));
             } else if (result.conflictDetected) {
                 // Conflict modal will show automatically
             } else {

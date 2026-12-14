@@ -10,7 +10,7 @@ import { useAISettingsState } from "../application/state/useAISettingsState";
 import { useAvailableFonts } from "../application/state/fontStore";
 import { usePortForwardingState } from "../application/state/usePortForwardingState";
 import { useVaultState } from "../application/state/useVaultState";
-import { getAppVaultRuntime } from "../application/state/appRuntimeBridge";
+import { getAppVaultRuntime, subscribeAppVaultRuntime, type AppVaultRuntime } from "../application/state/appRuntimeBridge";
 import { useWindowControls } from "../application/state/useWindowControls";
 import { useUpdateCheck } from "../application/state/useUpdateCheck";
 import { I18nProvider, useI18n } from "../application/i18n/I18nProvider";
@@ -262,8 +262,18 @@ const SettingsAITabContainer: React.FC = () => {
 };
 
 const SettingsSyncTabWithVault: React.FC<{ onSettingsApplied?: () => void }> = ({ onSettingsApplied }) => {
-    const localVault = useVaultState({ syncConnectionLogTerminalData: false });
-    const appVault = getAppVaultRuntime();
+    const runtime = React.useSyncExternalStore(subscribeAppVaultRuntime, getAppVaultRuntime);
+    if (runtime) return <ConnectedSyncTab runtime={runtime} onSettingsApplied={onSettingsApplied} />;
+    // Android shares the app window. Never write through a second vault hook
+    // while its publisher is mounting. Desktop settings can run standalone.
+    if (window.__netcattyMobileMode) return <div role="status">Loading vault…</div>;
+    return <StandaloneSyncTab onSettingsApplied={onSettingsApplied} />;
+};
+const StandaloneSyncTab = ({ onSettingsApplied }: { onSettingsApplied?: () => void }) => {
+    const runtime = useVaultState({ syncConnectionLogTerminalData: false });
+    return <ConnectedSyncTab runtime={runtime} onSettingsApplied={onSettingsApplied} />;
+};
+const ConnectedSyncTab = ({runtime, onSettingsApplied}: {runtime: AppVaultRuntime; onSettingsApplied?: () => void}) => {
     const {
         hosts,
         keys,
@@ -278,7 +288,7 @@ const SettingsSyncTabWithVault: React.FC<{ onSettingsApplied?: () => void }> = (
         groupConfigs,
         importDataFromString,
         clearVaultData,
-    } = appVault ?? localVault;
+    } = runtime;
 
     const { rules: portForwardingRules, importRules: importPortForwardingRules } = usePortForwardingState();
 

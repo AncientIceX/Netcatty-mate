@@ -992,6 +992,20 @@ const VaultViewInner: React.FC<VaultViewProps> = ({
     setIsMultiSelectMode(false);
   }, []);
 
+  useEffect(() => {
+    if (!window.__netcattyMobileMode) return;
+    const revealRestoredHosts = () => {
+      setCurrentSection("hosts");
+      setSearch("");
+      setSelectedTags([]);
+      setSelectedGroupPath(null);
+      clearHostSelection();
+      hostListScrollRef.current?.scrollTo({ top: 0 });
+    };
+    window.addEventListener("netcatty:manual-vault-restored", revealRestoredHosts);
+    return () => window.removeEventListener("netcatty:manual-vault-restored", revealRestoredHosts);
+  }, [clearHostSelection]);
+
   const deleteVaultHosts = useVaultHostDeletion(onCommitVaultGroupMutation);
   const deleteSelectedHosts = useCallback(async () => {
     if (selectedHostIds.size === 0) return;
