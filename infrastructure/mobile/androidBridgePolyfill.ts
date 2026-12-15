@@ -3407,6 +3407,7 @@ export function installAndroidBridgePolyfill(): void {
       try { privacyService.clearSession(id); return { ok: true }; }
       catch { return { ok: false, error: 'Invalid AI privacy session' }; }
     },
+    cattyLocalSshScope: true,
     aiCapability: async () => ({ ok: false, error: 'Unsupported capability on Android' } as any),
     deleteChatToolOutputsTemp: unsupportedMobile,
     deleteTerminalToolOutputsEverywhereTemp: unsupportedMobile,

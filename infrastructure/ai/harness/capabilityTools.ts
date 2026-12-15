@@ -81,12 +81,40 @@ function unwrap<T>(r: ToolExecResult<T>): T | { error: string } {
   return r.data;
 }
 
+// The renderer owns the live tab/workspace scope on Android. Never use model
+// arguments, a global native session list, or vault records as an authority.
+function scopedSshEnvironment(context: ToolDeps['context'], chatSessionId?: string) {
+  if (!chatSessionId) return { error: 'A chat session is required.' };
+  const { sessions } = typeof context === 'function' ? context() : context;
+  const seen = new Set<string>();
+  const hosts = [];
+  for (const session of sessions) {
+    const { sessionId, hostId, hostname, label, os, username, protocol, shellType, deviceType, connected,
+      hostChain, activePortForwards } = session as import('../../../domain/buildAITerminalSessionInfo').AITerminalSessionInfo;
+    if (!sessionId?.trim() || seen.has(sessionId)) continue;
+    seen.add(sessionId);
+    hosts.push({ sessionId, hostId, hostname, label, os, username, protocol, shellType, deviceType,
+      connected: connected === true,
+      hostChain: (hostChain ?? []).map(({ hostId, label, hostname }) => ({ hostId, label, hostname })),
+      activePortForwards: (activePortForwards ?? []).map(({ ruleId, label, type, localPort, status }) =>
+        ({ ruleId, label, type, localPort, status })),
+    });
+  }
+  return { environment: 'netcatty-terminal', hosts, hostCount: hosts.length,
+    description: hosts.length ? 'Use terminal_execute with a connected sessionId from this scope.'
+      : 'No hosts are available in the current scope.' };
+}
+
 async function invokeCapabilityRpc(
   bridge: NetcattyBridge,
   rpcMethod: string,
   params: Record<string, unknown>,
   chatSessionId?: string,
+  scope?: ToolDeps['context'],
 ): Promise<unknown> {
+  if (bridge.cattyLocalSshScope && rpcMethod === 'netcatty/getContext') {
+    return scope ? scopedSshEnvironment(scope, chatSessionId) : { error: 'Missing terminal scope.' };
+  }
   if (!bridge.aiCapability) {
     return { error: 'Capability bridge is unavailable in this environment.' };
   }
@@ -100,6 +128,7 @@ async function invokeCapabilityRpc(
 async function tryFetchHostEnvironment(
   bridge: NetcattyBridge,
   chatSessionId?: string,
+  scope?: ToolDeps['context'],
 ): Promise<Record<string, unknown> | null> {
   if (!bridge.aiCapability || !chatSessionId) return null;
   try {
@@ -108,6 +137,7 @@ async function tryFetchHostEnvironment(
       'netcatty/getContext',
       {},
       chatSessionId,
+      scope,
     );
     if (environment && typeof environment === 'object' && !('error' in environment)) {
       return environment as Record<string, unknown>;
@@ -245,7 +275,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
     }
     case 'harness.workspace.get_info': {
       const scopeCtx = resolveContext();
-      const fingerprint = toolResultDedup?.fingerprintFor(
+      const fingerprint = !deps.bridge.cattyLocalSshScope && toolResultDedup?.fingerprintFor(
         spec.toolName,
         hashScopeKey([chatSessionId, scopeCtx.workspaceId, String(scopeCtx.sessions?.length ?? 0)]),
       );
@@ -254,7 +284,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
         return unwrap(local);
       }
       let merged: unknown = local.data;
-      const environment = await tryFetchHostEnvironment(deps.bridge, chatSessionId);
+      const environment = await tryFetchHostEnvironment(deps.bridge, chatSessionId, deps.context);
       if (environment) {
         const hosts = Array.isArray(environment.hosts)
           ? (environment.hosts as Array<Record<string, unknown>>)
@@ -280,7 +310,7 @@ async function executeLocalCattyCapability(ctx: LocalExecutionContext): Promise<
       if (local.ok === false) {
         return unwrap(local);
       }
-      const environment = await tryFetchHostEnvironment(deps.bridge, chatSessionId);
+      const environment = await tryFetchHostEnvironment(deps.bridge, chatSessionId, deps.context);
       if (environment) {
         const hosts = Array.isArray(environment.hosts)
           ? (environment.hosts as Array<Record<string, unknown>>)
@@ -419,6 +449,12 @@ function createCatalogTool(spec: CattyToolSpec) {
 
         if (spec.capabilityId === 'terminal.execute') {
           const { sessionId: sid, command } = args as { sessionId: string; command: string };
+          if (deps.bridge.cattyLocalSshScope) {
+            const live = typeof deps.context === 'function' ? deps.context() : deps.context;
+            const target = live.sessions.find(s => s.sessionId === sid && sid?.trim());
+            if (!target) return { error: 'Session is not in the current scope.' };
+            if (!target.connected) return { error: 'Session is disconnected. Wait for reconnection.' };
+          }
           const writeFingerprint = buildTerminalWriteFingerprint(
             'terminal_execute',
             deps.chatSessionId,
@@ -528,6 +564,7 @@ function createCatalogTool(spec: CattyToolSpec) {
           spec.rpcMethod,
           args as Record<string, unknown>,
           deps.chatSessionId,
+          deps.context,
         );
         if (
           spec.capabilityId === 'terminal.start'
@@ -616,7 +653,7 @@ function createCatalogTool(spec: CattyToolSpec) {
 
         if (spec.toolName === 'get_environment' || spec.capabilityId === 'session.environment') {
           const ctx = typeof deps.context === 'function' ? deps.context() : deps.context;
-          const fingerprint = toolResultDedup?.fingerprintFor(
+          const fingerprint = !deps.bridge.cattyLocalSshScope && toolResultDedup?.fingerprintFor(
             spec.toolName,
             hashScopeKey([deps.chatSessionId, ctx.workspaceId, String(ctx.sessions?.length ?? 0)]),
           );

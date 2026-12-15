@@ -18,6 +18,8 @@ import { fitTerminalExecuteResultForModel } from '../harness/terminalCompression
  * This mirrors the AI-related subset of window.netcatty from electron/preload.cjs.
  */
 export interface NetcattyBridge {
+  /** Android has no Electron session registry. Resolve only the current tool scope. */
+  readonly cattyLocalSshScope?: boolean;
   aiExec(
     sessionId: string,
     command: string,
