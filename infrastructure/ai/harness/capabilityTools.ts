@@ -60,7 +60,7 @@ type CattyToolSpec = {
 };
 
 export type CattyToolsBundle = {
-  tools: Record<string, ReturnType<typeof tool>>;
+  tools: Record<string, ReturnType<typeof createCatalogTool>>;
   toolsContext: Record<string, CattyToolContext>;
 };
 
@@ -420,7 +420,7 @@ export function resolveSessionQueueKeyForTests(
 function createCatalogTool(spec: CattyToolSpec) {
   const inputSchema = buildZodObject(spec.inputShape);
 
-  return tool({
+  return tool<Record<string, unknown>, unknown, CattyToolContext>({
     description: spec.description,
     inputSchema,
     contextSchema: cattyToolContextSchema,
@@ -790,7 +790,7 @@ export function createCattyToolsFromCatalog(
     toolResultDedup,
   });
 
-  const catalogTools: Record<string, ReturnType<typeof tool>> = {};
+  const catalogTools: Record<string, ReturnType<typeof createCatalogTool>> = {};
   const toolsContext: Record<string, CattyToolContext> = {};
 
   const selectedSpecs = selection?.agentKind === 'global' ? globalAgentToolSpecs : cattyToolSpecs;
