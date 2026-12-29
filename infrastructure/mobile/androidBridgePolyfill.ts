@@ -31,6 +31,7 @@ interface AndroidNativeBridge {
   connectSshSession(reqId: string, jsonConfig: string): void;
   testSshConnection(reqId: string, jsonConfig: string): void;
   writeTerminalBytesB64(sessionId: string, dataB64: string): void;
+  writeAiSshPty(id: string, connection: string, token: string, dataB64: string, interrupt: boolean): boolean;
   resizeSshPty(sessionId: string, cols: number, rows: number): void;
   startLocalShell(reqId: string, sessionId: string, initDir: string): void;
   connectTcpSession(reqId: string, sessionId: string, host: string, port: number): void;
@@ -606,7 +607,150 @@ export function installAndroidBridgePolyfill(): void {
   const drains = new Map<string, { sessionId: string; resolve: (result: any) => void; timer: number }>();
   const backlogBytes = new Map<string, number>();
 
+  // Observe the same decoded bytes as xterm. This tap never consumes credit,
+  // subscribes to history, writes display data, or opens another channel.
+  type AiRun = {
+    chat: string;
+    read(text: string): void;
+    stop(error: string, interrupt?: boolean): void;
+  };
+  type AiShell = {
+    connection: string;
+    tail: string;
+    editing: boolean;
+    alternate: boolean;
+    run?: AiRun;
+  };
+  const aiShells = new Map<string, AiShell>();
+  const cancelledChats = new Set<string>();
+  const connectingSsh = new Map<string, string>();
+
+  function cancelChat(chat: string) {
+    for (const shell of aiShells.values()) {
+      if (shell.run?.chat === chat) shell.run.stop('Command cancelled', true);
+    }
+  }
+
+  function terminalInput(id: string, data: string) {
+    const shell = aiShells.get(id);
+    if (!shell) return;
+    // Stop collecting *before* even one user byte (including a password)
+    // reaches the PTY. Never interrupt a program the user has taken over.
+    shell.run?.stop('Terminal input taken over by user');
+    shell.tail = '';
+    shell.editing = !/[\r\n\x03\x04]$/.test(data);
+  }
+
+  function plainOutput(text: string) {
+    return text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+      .replace(/\r\n/g, '\n');
+  }
+
+  function observeShell(id: string, text: string) {
+    const shell = aiShells.get(id);
+    if (!shell) return;
+    const recent = shell.tail + text;
+    for (const match of recent.matchAll(/\x1b\[\?(?:47|1047|1049)([hl])/g)) {
+      shell.alternate = match[1] === 'h';
+    }
+    shell.tail = recent.slice(-1024);
+    shell.run?.read(text);
+  }
+
+  function idlePrompt(shell: AiShell) {
+    const line = plainOutput(shell.tail).split(/[\r\n]/).pop() || '';
+    return !shell.editing && !shell.alternate && !/password|passphrase|verification|\bpin\b|\botp\b/i.test(line)
+      && /^(?:[^\s<>]*|\[[^\]]+\])[$#%❯] *$/.test(line);
+  }
+
+  type AiResult = { ok: boolean; error?: string; stdout?: string; stderr?: string; exitCode?: number };
+  async function aiExec(id: string, command: string, chat?: string): Promise<AiResult> {
+    const shell = aiShells.get(id);
+    const native = getNative();
+    if (!shell || !native?.writeAiSshPty || !dataListeners.get(id)?.size) {
+      return { ok: false, error: 'No connected visible SSH terminal' };
+    }
+    if (!chat || cancelledChats.has(chat)) return { ok: false, error: 'Missing or cancelled chat' };
+    const flow = flowStates.get(id);
+    if (shell.run || pendingPasteWrites.has(id) || flow?.direct || flow?.leases.size || !idlePrompt(shell)) {
+      return { ok: false, error: 'Terminal busy or interactive. Wait for an idle shell prompt.' };
+    }
+    if (typeof command !== 'string' || !command.trim() || /[\x00-\x1f\x7f-\x9f]/.test(command)) {
+      return { ok: false, error: 'Expected a single command line without terminal controls' };
+    }
+    const privacyError = 'AI privacy session unavailable or changed';
+    try {
+      // Restore is a non-creating check even for a pinned disabled policy.
+      if (privacyService.restore(chat, command) !== command) throw new Error();
+    } catch { return { ok: false, error: privacyError }; }
+
+    // The private OSC frame exists only in printf output, never in the echoed line.
+    // eval runs in this interactive shell, including cd/export and comments.
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+    const line = ` command printf '\\033]6339;${token}B\\007'; eval ${shellQuote(command)}; command printf '\\033]6339;${token}E%d\\007' "$?"\r`;
+    if (new TextEncoder().encode(line).length > 4000) return { ok: false, error: 'Command too long for PTY' };
+    const begin = `\x1b]6339;${token}B\x07`;
+    const end = new RegExp(`\x1b]6339;${token}E(\\d{1,3})\x07`);
+    return new Promise<AiResult>(resolve => {
+      let started = false;
+      let buffer = '';
+      let timer: number;
+      const run: AiRun = {
+        chat,
+        stop(error, interrupt = false) {
+          if (shell.run !== run) return;
+          delete shell.run;
+          window.clearTimeout(timer);
+          shell.tail = '';
+          if (interrupt) {
+            try { native.writeAiSshPty(id, shell.connection, token, '', true); } catch {}
+          }
+          resolve({ ok: false, error });
+        },
+        read(text) {
+          buffer += text;
+          if (!started) {
+            const index = buffer.indexOf(begin);
+            if (index < 0) { buffer = buffer.slice(-begin.length); return; }
+            started = true;
+            buffer = buffer.slice(index + begin.length);
+          }
+          const match = end.exec(buffer);
+          if (!match) {
+            if (buffer.length > 512 * 1024) run.stop('PTY output limit exceeded', true);
+            return;
+          }
+          try { privacyService.restore(chat, ''); }
+          catch { run.stop(privacyError); return; }
+          delete shell.run;
+          window.clearTimeout(timer);
+          shell.tail = buffer.slice(match.index + match[0].length).slice(-1024);
+          const exitCode = Number(match[1]);
+          resolve({ ok: exitCode === 0, stdout: plainOutput(buffer.slice(0, match.index)), stderr: '', exitCode });
+        },
+      };
+      shell.tail = '';
+      shell.run = run;
+      timer = window.setTimeout(() => run.stop('SSH PTY command timed out', true), 30000);
+      try {
+        if (!native.writeAiSshPty(id, shell.connection, token, utf8ToB64(line), false)) run.stop('SSH session changed');
+      } catch { run.stop('SSH PTY write failed'); }
+    });
+  }
+
   function resetOutputFlow(sessionId: string) {
+    const connecting = connectingSsh.get(sessionId);
+    if (connecting) {
+      const pending = pendingConnects.get(connecting);
+      if (pending) {
+        window.clearTimeout(pending.timer);
+        pendingConnects.delete(connecting);
+        pending.reject(new Error('SSH connection superseded'));
+      }
+      connectingSsh.delete(sessionId);
+    }
+    aiShells.get(sessionId)?.run?.stop('SSH session disconnected');
+    aiShells.delete(sessionId);
     const state = flowStates.get(sessionId);
     state?.leases.forEach(timer => window.clearTimeout(timer));
     flowStates.delete(sessionId);
@@ -739,6 +883,7 @@ export function installAndroidBridgePolyfill(): void {
     const text = decoder.decode(rawBytes, { stream: true });
     if (!text) { getNative()?.acknowledgeTerminalOutput?.(sessionId, rawBytes.length); return; }
 
+    observeShell(sessionId, text);
     const listeners = dataListeners.get(sessionId);
     if (listeners && listeners.size > 0) {
       listeners.forEach((cb) => {
@@ -788,15 +933,27 @@ export function installAndroidBridgePolyfill(): void {
         const pending = pendingConnects.get(reqId)!;
         window.clearTimeout(pending.timer);
         pendingConnects.delete(reqId);
+        if (connectingSsh.get(pending.sessionId) === reqId && sessionId === pending.sessionId) {
+          connectingSsh.delete(sessionId);
+          aiShells.set(sessionId, { connection: reqId, tail: '', editing: false, alternate: false });
+        }
         pending.resolve(sessionId || pending.sessionId);
       }
       return;
     }
 
+    if ((eventType === 'terminal_error' || eventType === 'terminal_exit') && payload?.reqId) {
+      const current = aiShells.get(payload.sessionId)?.connection ?? connectingSsh.get(payload.sessionId);
+      if (current && current !== payload.reqId && !pendingConnects.has(payload.reqId)) return;
+    }
     if (eventType === 'terminal_error') {
       const reqId = payload?.reqId;
       const sessionId = payload?.sessionId;
-      if (sessionId) { cancelPendingPasteWrites(sessionId); resetOutputFlow(sessionId); }
+      if (sessionId) {
+        if (connectingSsh.get(sessionId) === reqId) connectingSsh.delete(sessionId);
+        cancelPendingPasteWrites(sessionId);
+        resetOutputFlow(sessionId);
+      }
       const errorMsg = payload?.error || 'Connection error';
       if (reqId && pendingConnects.has(reqId)) {
         const pending = pendingConnects.get(reqId)!;
@@ -1045,7 +1202,11 @@ export function installAndroidBridgePolyfill(): void {
 
   // Provider configs cached in JS for AI API key placeholder replacement
   let cachedAiProviders: any[] = [];
-  let cloudSyncSessionPassword: string | null = null;
+  // undefined: not loaded; null: explicitly cleared, even if storage removal failed.
+  let cloudSyncSessionPassword: string | null | undefined;
+  const cloudPasswordSlot = 'netcatty.android.cloud-password.v1';
+  const cloudPasswordTag = 'cloud-sync-password:v1:';
+  const keystorePrefix = 'enc:v1:android-keystore:';
 
   function resolveAiRequestAuth(url: string, headers: Record<string, string> | undefined, providerId?: string) {
     const outHeaders: Record<string, string> = { ...(headers || {}) };
@@ -1116,8 +1277,10 @@ export function installAndroidBridgePolyfill(): void {
       cancelPendingPasteWrites(sessionId);
       return new Promise<string>((resolve, reject) => {
         const reqId = nextReqId('ssh-conn');
+        connectingSsh.set(sessionId, reqId);
         const timer = window.setTimeout(() => {
           pendingConnects.delete(reqId);
+          connectingSsh.delete(sessionId);
           reject(new Error('SSH connection timed out while connecting or awaiting host trust'));
           native.closeSession(sessionId);
         }, 120000);
@@ -1222,6 +1385,7 @@ export function installAndroidBridgePolyfill(): void {
       // The hook is installed by mobileInputModifiers.ts (kept out of this file
       // so the standalone vm bridge tests can still evaluate it without imports).
       const data = window.__netcattyApplyMobileInputModifiers?.(sessionId, rawData, options) ?? rawData;
+      terminalInput(sessionId, data);
       const lineDelayMs = Number(options?.lineDelayMs);
       if (Number.isFinite(lineDelayMs) && lineDelayMs > 0 && data.includes('\n')) {
         const lines = data.replace(/\r\n/g, '\n').split('\n');
@@ -1238,6 +1402,7 @@ export function installAndroidBridgePolyfill(): void {
             if (batchTimers.size === 0) pendingPasteWrites.delete(sessionId);
             const payload = idx < lines.length - 1 ? `${line}\r` : line;
             if (payload) {
+              terminalInput(sessionId, payload);
               native.writeTerminalBytesB64(sessionId, utf8ToB64(payload));
             }
             if (options?.pasteRequestId) {
@@ -1274,7 +1439,7 @@ export function installAndroidBridgePolyfill(): void {
       }
     },
 
-    notifySessionUserInput: () => {},
+    notifySessionUserInput: (sessionId: string) => terminalInput(sessionId, ''),
 
     onTerminalPasteWrite: (cb) => {
       pasteWriteListeners.add(cb);
@@ -1284,6 +1449,7 @@ export function installAndroidBridgePolyfill(): void {
     interruptSession: (sessionId: string, _trace?: any, options?: { cancelPendingWritesOnly?: boolean }) => {
       cancelPendingPasteWrites(sessionId);
       if (options?.cancelPendingWritesOnly) return;
+      terminalInput(sessionId, '\x03');
       const native = getNative();
       if (native && sessionId) {
         native.writeTerminalBytesB64(sessionId, utf8ToB64('\x03'));
@@ -1404,7 +1570,10 @@ export function installAndroidBridgePolyfill(): void {
         if (!replaying) queued.length = 0;
         const set = dataListeners.get(sessionId);
         set?.delete(listener);
-        if (set && set.size === 0) dataListeners.delete(sessionId);
+        if (set && set.size === 0) {
+          dataListeners.delete(sessionId);
+          aiShells.get(sessionId)?.run?.stop('Terminal detached', true);
+        }
       };
     },
 
@@ -2100,14 +2269,43 @@ export function installAndroidBridgePolyfill(): void {
     cancelLocalTreeScan: async () => {},
 
     // ── Cloud Sync (Strictly PULL-ONLY / Read-Only on Remote Cloud) ──
-    cloudSyncSetSessionPassword: async (password: string) => {
+    cloudSyncSetSessionPassword: async (password: string, remember = true) => {
+      if (!password) return false;
       cloudSyncSessionPassword = password;
-      return true;
+      try {
+        // Never resurrect a previous key after rotation or opting out.
+        localStorage.removeItem(cloudPasswordSlot);
+        if (!remember) return true;
+        const sealed = getNative()?.credentialsEncrypt(cloudPasswordTag + password);
+        if (!sealed?.startsWith(keystorePrefix)) return false;
+        localStorage.setItem(cloudPasswordSlot, sealed);
+        return true;
+      } catch {
+        return false; // Still usable in memory. Never persist plaintext.
+      }
     },
-    cloudSyncGetSessionPassword: async () => cloudSyncSessionPassword,
+    cloudSyncGetSessionPassword: async () => {
+      if (cloudSyncSessionPassword !== undefined) return cloudSyncSessionPassword;
+      try {
+        const sealed = localStorage.getItem(cloudPasswordSlot);
+        // Native credentialsDecrypt also accepts legacy plaintext markers. Reject those here.
+        if (!sealed?.startsWith(keystorePrefix)) return null;
+        const opened = getNative()?.credentialsDecrypt(sealed);
+        if (!opened?.startsWith(cloudPasswordTag)) return null;
+        cloudSyncSessionPassword = opened.slice(cloudPasswordTag.length) || null;
+        return cloudSyncSessionPassword;
+      } catch {
+        return null;
+      }
+    },
     cloudSyncClearSessionPassword: async () => {
       cloudSyncSessionPassword = null;
-      return true;
+      try {
+        localStorage.removeItem(cloudPasswordSlot);
+        return true;
+      } catch {
+        return false;
+      }
     },
     onCloudSyncSessionPasswordAvailable: () => () => {},
 
@@ -3080,18 +3278,16 @@ export function installAndroidBridgePolyfill(): void {
       aiStreamErrorListeners.get(requestId)!.add(cb);
       return () => aiStreamErrorListeners.get(requestId)?.delete(cb);
     },
-    aiExec: async (sessionId: string, command: string) => {
-      const res = await execOnSessionHelper(sessionId, command, 30000);
-      return {
-        ok: res.success,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        exitCode: res.code,
-        error: res.error,
-      };
+    aiExec,
+    aiCattyCancelExec: async (chat: string) => {
+      cancelChat(chat);
+      return { ok: true };
     },
-    aiCattyCancelExec: unsupportedMobile,
-    aiSetChatSessionCancelled: unsupportedMobile,
+    aiSetChatSessionCancelled: async (chat: string, cancelled = true) => {
+      if (cancelled) { cancelledChats.add(chat); cancelChat(chat); }
+      else cancelledChats.delete(chat);
+      return { ok: true };
+    },
     aiDiscoverAgents: async () => [],
     aiUserSkillsGetStatus: async () => ({
       ok: false,
@@ -3404,6 +3600,8 @@ export function installAndroidBridgePolyfill(): void {
       } catch { return { ok: false, error: 'AI privacy protection could not safely process this request' }; }
     },
     aiPrivacyClearSession: async (id: string) => {
+      cancelChat(id);
+      cancelledChats.delete(id);
       try { privacyService.clearSession(id); return { ok: true }; }
       catch { return { ok: false, error: 'Invalid AI privacy session' }; }
     },

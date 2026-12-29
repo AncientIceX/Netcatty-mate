@@ -282,6 +282,40 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   const [rootTabsCompact, setRootTabsCompact] = useState(false);
   const isMobileRuntime = typeof window !== 'undefined' && Boolean(window.__netcattyMobileMode || window.NativeBridge);
   const showWindowControls = !isMacClient && !isMobileRuntime;
+  const [narrow, setNarrow] = useState(() => isMobileRuntime && window.innerWidth < 1024);
+  const phoneBar = isMobileRuntime && narrow;
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const actionsId = React.useId();
+
+  useEffect(() => {
+    if (!isMobileRuntime) return;
+    const resize = () => setNarrow(window.innerWidth < 1024);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, [isMobileRuntime]);
+
+  useEffect(() => {
+    setMoreOpen(false);
+    if (!phoneBar) return;
+    // Keep the transfer trigger mounted and positioned for external folder drops.
+    const showTransfers = () => setMoreOpen(true);
+    window.addEventListener('netcatty:open-sftp-transfer-center', showTransfers);
+    return () => window.removeEventListener('netcatty:open-sftp-transfer-center', showTransfers);
+  }, [phoneBar, activeTabId]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (actionsRef.current?.querySelector('[aria-expanded="true"]')) return;
+      setMoreOpen(false);
+      moreTrigger.current?.focus();
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [moreOpen]);
 
   // Tab reorder drag state
   const [dropIndicator, setDropIndicator] = useState<{ tabId: string; position: 'before' | 'after' } | null>(null);
@@ -1034,6 +1068,8 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
   return (
     <div
       data-top-tabs-root
+      data-phone-bar={phoneBar || undefined}
+      data-has-tabs={(phoneBar && activeWorkTabCount > 0) || undefined}
       data-section="top-tabs"
       className="relative w-full bg-secondary app-drag"
       style={{
@@ -1050,7 +1086,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
       {/* Always-on drag stripe so the window can be moved even when tabs fill the bar */}
       <div className="absolute inset-x-0 top-0 h-1 app-drag pointer-events-auto z-10" style={dragRegionStyle} aria-hidden />
       <div
-        className="h-9 flex items-end gap-0 app-drag overflow-visible"
+        className="h-9 flex items-end gap-0 app-drag overflow-visible top-tabs-row"
         style={{
           ...dragRegionStyle,
           paddingLeft: isMacClient && !isWindowFullscreen ? 76 : 12,
@@ -1171,7 +1207,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
             >
               {renderOrderedTabs()}
               {/* Add new tab button - follows last tab when not overflowing */}
-              {!hasOverflow && (
+              {!phoneBar && !hasOverflow && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
@@ -1204,7 +1240,7 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
         </div>
 
         {/* More tabs button - only when overflowing */}
-        {hasOverflow && (
+        {!phoneBar && hasOverflow && (
           <div className="contents" data-section="top-tabs-toolbar-actions">
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1223,13 +1259,40 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
           </div>
         )}
 
-        {/* Right controls share the tab row. */}
+        {phoneBar && (
+          <>
+            {moreOpen && (
+              <div className="fixed inset-0 z-40 app-no-drag" onClick={() => setMoreOpen(false)} />
+            )}
+            <Button ref={moreTrigger} variant="ghost" size="icon"
+              data-section="phone-top-more" aria-label={t('common.more')}
+              aria-expanded={moreOpen} aria-controls={actionsId}
+              className="relative z-50 h-11 w-11 shrink-0 app-no-drag"
+              onClick={() => setMoreOpen(open => !open)}>
+              <MoreHorizontal size={20} />
+            </Button>
+          </>
+        )}
         <div
+          ref={actionsRef}
+          id={phoneBar ? actionsId : undefined}
+          hidden={phoneBar && !moreOpen}
+          onClick={phoneBar ? event => {
+            const button = (event.target as HTMLElement).closest('button');
+            if (button && actionsRef.current?.contains(button) && !button.hasAttribute('aria-haspopup')) {
+              setMoreOpen(false);
+            }
+          } : undefined}
           className="flex-shrink-0 flex items-center gap-0.5 app-drag h-7 overflow-visible self-end"
           style={dragRegionStyle}
           data-section="top-tabs-toolbar-actions"
         >
-          <GlobalSftpTransferCenter />
+          {phoneBar && (
+            <Button variant="ghost" data-section="top-tabs-quick-switcher-toggle" onClick={onOpenQuickSwitcher}>
+              <Plus size={16} />{t('topTabs.openQuickSwitcher')}
+            </Button>
+          )}
+          <GlobalSftpTransferCenter showLabel={phoneBar} />
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -1237,14 +1300,16 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
                 size="icon"
                 className="h-7 w-7 shrink-0 app-no-drag top-tab-utility-btn"
                 style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
+                data-section="top-tabs-ai"
                 onClick={() => window.dispatchEvent(new CustomEvent('netcatty:toggle-ai-panel'))}
               >
-                <Sparkles size={16} />
+                <Sparkles size={16} />{phoneBar && t('topTabs.aiAssistant')}
               </Button>
             </TooltipTrigger>
             <TooltipContent>{t('topTabs.aiAssistant')}</TooltipContent>
           </Tooltip>
           <SyncStatusButton
+            showLabel={phoneBar}
             onOpenSettings={onOpenSettings}
             onSyncNow={onSyncNow}
             className="h-7 w-7 shrink-0 top-tab-utility-btn"
@@ -1260,13 +1325,14 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
                   style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
                   onClick={onLockApp}
                 >
-                  <Lock size={16} />
+                  <Lock size={16} />{phoneBar && t('topTabs.lockApp')}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{t('topTabs.lockApp')}</TooltipContent>
             </Tooltip>
           )}
           <TopTabsQuickControls
+            showLabel={phoneBar}
             theme={theme}
             themePreference={themePreference}
             onThemeChange={onThemeChange}
@@ -1285,9 +1351,10 @@ const TopTabsInner: React.FC<TopTabsProps> = ({
                 size="icon"
                 className="h-7 w-7 shrink-0 app-no-drag top-tab-utility-btn"
                 style={{ color: 'var(--top-tabs-muted, hsl(var(--muted-foreground)))' }}
+                data-section="top-tabs-settings"
                 onClick={onOpenSettings}
               >
-                <Settings size={16} />
+                <Settings size={16} />{phoneBar && t('topTabs.openSettings')}
               </Button>
             </TooltipTrigger>
             <TooltipContent>{t('topTabs.openSettings')}</TooltipContent>

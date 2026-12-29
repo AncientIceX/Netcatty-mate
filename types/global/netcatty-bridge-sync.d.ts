@@ -156,8 +156,8 @@ declare global {
     onAppLockSettingsChanged?(cb: (settings: AppLockSettings) => void): () => void;
     onAppLockRuntimeStateChanged?(cb: (state: AppLockRuntimeState) => void): () => void;
 
-    // Cloud sync master password (stored in-memory + persisted via Electron safeStorage)
-    cloudSyncSetSessionPassword?(password: string): Promise<boolean>;
+    // Electron uses safeStorage. On Android remember=false replaces any saved copy with a session only.
+    cloudSyncSetSessionPassword?(password: string, remember?: boolean): Promise<boolean>;
     cloudSyncGetSessionPassword?(): Promise<string | null>;
     onCloudSyncSessionPasswordAvailable?(callback: () => void): () => void;
     cloudSyncClearSessionPassword?(): Promise<boolean>;

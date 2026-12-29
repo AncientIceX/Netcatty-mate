@@ -137,6 +137,9 @@ public class MainActivity extends Activity {
         Session session;
         ChannelShell shellChannel;
         OutputStream shellOut;
+        String connectionId;
+        final java.util.ArrayDeque<Runnable> shellWrites = new java.util.ArrayDeque<>();
+        String pendingAiWrite;
         // Stats delta state
         long prevCpuTotal = 0;
         long prevCpuIdle = 0;
@@ -1991,6 +1994,7 @@ public class MainActivity extends Activity {
 
                         ctx.shellChannel = channel;
                         ctx.shellOut = os;
+                        ctx.connectionId = reqId;
                         sshSessions.put(sessionId, ctx);
 
                         final TerminalOutputFlow outputFlow = new TerminalOutputFlow();
@@ -2021,6 +2025,7 @@ public class MainActivity extends Activity {
                         int exitCode = channel.getExitStatus();
                         closeSessionInternal(sessionId);
                         JSONObject exitEv = new JSONObject();
+                        exitEv.put("reqId", reqId);
                         exitEv.put("sessionId", sessionId);
                         exitEv.put("exitCode", exitCode);
                         exitEv.put("code", exitCode);
@@ -2076,19 +2081,75 @@ public class MainActivity extends Activity {
             });
         }
 
+        // Serialize user input, AI commands and interrupts on the original shell.
+        private void queueShellWrite(final String id, final SshContext sc, final String data,
+                                     final String token, final boolean interrupt) {
+            synchronized (sc.shellWrites) {
+                if (interrupt && token.equals(sc.pendingAiWrite)) {
+                    sc.pendingAiWrite = null; // cancelled before dispatch, no stray ^C
+                    return;
+                }
+                // Manual input takes ownership, dropping any unsent AI line.
+                if (!interrupt) sc.pendingAiWrite = token;
+                sc.shellWrites.add(new Runnable() {
+                    public void run() {
+                        synchronized (sc.shellWrites) {
+                            if (token != null && !interrupt) {
+                                if (!token.equals(sc.pendingAiWrite)) return;
+                                sc.pendingAiWrite = null;
+                            }
+                        }
+                        if (sshSessions.get(id) != sc) return;
+                        try {
+                            sc.shellOut.write(interrupt ? new byte[]{3} : Base64.decode(data, Base64.DEFAULT));
+                            sc.shellOut.flush();
+                        } catch (Exception e) {
+                            if (sshSessions.get(id) != sc) return;
+                            try {
+                                emitToJs("terminal_error", new JSONObject().put("sessionId", id)
+                                        .put("reqId", sc.connectionId).put("error", "SSH terminal write failed"));
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                });
+                if (sc.shellWrites.size() > 1) return;
+            }
+            ioPool.execute(new Runnable() {
+                public void run() {
+                    while (true) {
+                        Runnable write;
+                        synchronized (sc.shellWrites) { write = sc.shellWrites.peek(); }
+                        write.run();
+                        synchronized (sc.shellWrites) {
+                            sc.shellWrites.remove();
+                            if (sc.shellWrites.isEmpty()) return;
+                        }
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean writeAiSshPty(String id, String connectionId, String token, String data, boolean interrupt) {
+            SshContext sc = sshSessions.get(id);
+            if (sc == null || !sc.connectionId.equals(connectionId) || token == null || token.isEmpty()
+                    || !sc.shellChannel.isConnected() || sc.shellChannel.isClosed()) return false;
+            queueShellWrite(id, sc, data, token, interrupt);
+            return true;
+        }
+
         @JavascriptInterface
         public void writeTerminalBytesB64(final String sessionId, final String dataB64) {
+            SshContext sc = sshSessions.get(sessionId);
+            if (sc != null) {
+                queueShellWrite(sessionId, sc, dataB64, null, false);
+                return;
+            }
             ioPool.execute(new Runnable() {
                 @Override
                 public void run() {
                     try {
                         byte[] bytes = Base64.decode(dataB64, Base64.DEFAULT);
-                        SshContext sc = sshSessions.get(sessionId);
-                        if (sc != null && sc.shellOut != null) {
-                            sc.shellOut.write(bytes);
-                            sc.shellOut.flush();
-                            return;
-                        }
                         Process proc = localShells.get(sessionId);
                         if (proc != null) {
                             OutputStream os = proc.getOutputStream();

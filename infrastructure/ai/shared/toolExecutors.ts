@@ -86,7 +86,20 @@ export async function executeTerminalExecute(
   const proto = targetSession?.protocol || '';
   const isSshOrSerial = proto === 'ssh' || proto === 'serial';
   const isNetworkDevice = proto === 'serial' || (targetSession?.deviceType === 'network' && isSshOrSerial);
-  if (!isNetworkDevice) {
+  if (bridge.cattyLocalSshScope) {
+    // Android has no worker-side shell safety pass. The PTY wrapper only
+    // supports shell-backed SSH, never vendor CLIs or local sessions.
+    if (!targetSession?.connected || proto !== 'ssh' || isNetworkDevice) {
+      return { ok: false, error: 'A connected SSH shell is required.' };
+    }
+    if (/^(?:fish|powershell|pwsh|cmd)$/i.test(targetSession.shellType ?? '')) {
+      return { ok: false, error: 'Android PTY execution requires a POSIX shell.' };
+    }
+    const safety = checkCommandSafety(command, commandBlocklist, 'posix');
+    if (safety.blocked) {
+      return { ok: false, error: `Command blocked by safety policy. Matched pattern: ${safety.matchedPattern}` };
+    }
+  } else if (!isNetworkDevice) {
     // Remote renderer metadata often has no shell type until the main/worker
     // process probes the live session. Pre-filter user/common rules here and
     // defer shell-specific defaults to that authoritative live check.

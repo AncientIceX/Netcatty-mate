@@ -1013,6 +1013,8 @@ export async function unlockImpl(this: any,password: string): Promise<boolean> {
 
 export function lockImpl(this: any): void {
     if (this.state.securityState !== 'UNLOCKED') {
+      // Forget can be requested while startup is still deriving the saved key.
+      if (this.state.securityState === 'LOCKED') this.bumpSyncSecurityGeneration?.();
       return;
     }
 

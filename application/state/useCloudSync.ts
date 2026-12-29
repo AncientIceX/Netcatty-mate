@@ -6,6 +6,7 @@
  * Uses useSyncExternalStore for real-time state synchronization across all components.
  */
 
+import { toast } from '../../components/ui/toast';
 import { useCloudSyncAutoUnlock } from './useCloudSyncAutoUnlock';
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import {
@@ -94,10 +95,10 @@ export interface CloudSyncHook {
   overallSyncStatus: 'none' | 'synced' | 'syncing' | 'error' | 'conflict' | 'blocked';
   
   // Master Key Actions
-  setupMasterKey: (password: string, confirmPassword: string) => Promise<void>;
-  unlock: (password: string) => Promise<boolean>;
+  setupMasterKey: (password: string, confirmPassword: string, remember?: boolean) => Promise<void>;
+  unlock: (password: string, remember?: boolean) => Promise<boolean>;
   lock: () => void;
-  changeMasterKey: (oldPassword: string, newPassword: string) => Promise<boolean>;
+  changeMasterKey: (oldPassword: string, newPassword: string, remember?: boolean) => Promise<boolean>;
   verifyPassword: (password: string) => Promise<boolean>;
   
   // Provider Actions
@@ -273,6 +274,21 @@ function subscribeAiSessionsSyncEnabled(listener: () => void): () => void {
   };
 }
 
+function setSessionPassword(password: string, remember: boolean) {
+  const bridge = netcattyBridge.get();
+  if (typeof window === 'undefined' || !window.__netcattyMobileMode) {
+    void bridge?.cloudSyncSetSessionPassword?.(password);
+    return;
+  }
+  void bridge?.cloudSyncSetSessionPassword?.(password, remember).then(ok => {
+    if (ok) return;
+    const zh = /^zh/i.test(navigator.language);
+    toast.warning(remember
+      ? (zh ? '本次已解锁，但无法更新本机保存的同步密钥。' : 'Unlocked for this session, but could not update the saved sync key.')
+      : (zh ? '未能删除之前保存的同步密钥，请重试「锁定并忘记」。' : 'Could not remove the previous key. Retry Lock and forget.'));
+  });
+}
+
 export const useCloudSync = (): CloudSyncHook => {
   // Use useSyncExternalStore for real-time state sync across all components
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -373,7 +389,7 @@ export const useCloudSync = (): CloudSyncHook => {
   // Note: No need for setState calls - useSyncExternalStore automatically updates
   // when manager emits events and calls notifyStateChange()
   
-  const setupMasterKey = useCallback(async (password: string, confirmPassword: string) => {
+  const setupMasterKey = useCallback(async (password: string, confirmPassword: string, remember = true) => {
     if (password !== confirmPassword) {
       throw new Error('Passwords do not match');
     }
@@ -381,30 +397,37 @@ export const useCloudSync = (): CloudSyncHook => {
       throw new Error('Password must be at least 8 characters');
     }
     await manager.setupMasterKey(password);
-    void netcattyBridge.get()?.cloudSyncSetSessionPassword?.(password);
+    if (manager.isUnlocked()) setSessionPassword(password, remember);
   }, []);
   
-  const unlock = useCallback(async (password: string): Promise<boolean> => {
+  const unlock = useCallback(async (password: string, remember = true): Promise<boolean> => {
+    // Auto-unlock may have won while the dialog was open. The manager skips
+    // verification when already unlocked, so never store that unverified input.
+    if (manager.isUnlocked()) return true;
     const ok = await manager.unlock(password);
-    if (ok) {
-      void netcattyBridge.get()?.cloudSyncSetSessionPassword?.(password);
-    }
+    if (ok) setSessionPassword(password, remember);
     return ok;
   }, []);
   
   const lock = useCallback(() => {
-    void netcattyBridge.get()?.cloudSyncClearSessionPassword?.();
+    void netcattyBridge.get()?.cloudSyncClearSessionPassword?.().then(ok => {
+      if (!window.__netcattyMobileMode) return;
+      const zh = /^zh/i.test(navigator.language);
+      if (ok) toast.success(zh ? '已清除本机保存的同步密钥。' : 'Saved sync key removed.');
+      else toast.warning(zh
+        ? '本次已锁定，但未能删除本机保存的同步密钥，请重试。'
+        : 'Locked for this session, but could not delete the saved sync key. Please retry.');
+    });
     manager.lock();
   }, []);
   
   const changeMasterKey = useCallback(async (
     oldPassword: string,
-    newPassword: string
+    newPassword: string,
+    remember = true
   ): Promise<boolean> => {
     const ok = await manager.changeMasterKey(oldPassword, newPassword);
-    if (ok) {
-      void netcattyBridge.get()?.cloudSyncSetSessionPassword?.(newPassword);
-    }
+    if (ok) setSessionPassword(newPassword, remember);
     return ok;
   }, []);
   
@@ -788,7 +811,8 @@ export const useCloudSync = (): CloudSyncHook => {
     if (password) {
       const ok = await manager.unlock(password);
       if (ok) return;
-      void bridge?.cloudSyncClearSessionPassword?.();
+      // A concurrent key rotation may already have replaced the saved key.
+      if (typeof window === 'undefined' || !window.__netcattyMobileMode) void bridge?.cloudSyncClearSessionPassword?.();
     }
 
     throw new Error('Vault is locked');

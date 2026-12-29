@@ -124,6 +124,18 @@ interface GatekeeperScreenProps {
     onSetupComplete: () => void;
 }
 
+export const RememberSyncKey: React.FC<ToggleProps> = ({ checked, onChange, disabled }) => {
+    if (typeof window === 'undefined' || !window.__netcattyMobileMode) return null;
+    return (
+        <label className="flex items-center gap-2 text-left text-sm text-muted-foreground">
+            <Toggle checked={checked} onChange={onChange} disabled={disabled} />
+            {/^zh/i.test(navigator.language)
+                ? '使用 Android Keystore 在本机记住同步密钥，下次自动解锁。关闭则仅本次有效。'
+                : 'Remember the sync key on this device with Android Keystore for automatic unlock. Turn off for this session only.'}
+        </label>
+    );
+};
+
 export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupComplete }) => {
     const { t } = useI18n();
     const { setupMasterKey } = useCloudSync();
@@ -131,6 +143,7 @@ export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupCompl
     const [confirmPassword, setConfirmPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
     const [acknowledged, setAcknowledged] = useState(false);
+    const [remember, setRemember] = useState(true);
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -159,7 +172,7 @@ export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupCompl
         setError(null);
 
         try {
-            await setupMasterKey(password, confirmPassword);
+            await setupMasterKey(password, confirmPassword, remember);
             toast.success(t('cloudSync.gate.enabledToast'));
             onSetupComplete();
         } catch (err) {
@@ -230,6 +243,7 @@ export const GatekeeperScreen: React.FC<GatekeeperScreenProps> = ({ onSetupCompl
                     )}
                 </div>
 
+                <RememberSyncKey checked={remember} onChange={setRemember} disabled={isLoading} />
                 <label className="flex items-start gap-3 p-3 rounded-lg border border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/50 cursor-pointer text-left">
                     <input
                         type="checkbox"

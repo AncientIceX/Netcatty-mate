@@ -234,6 +234,7 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
 
     // One-time unlock prompt (for existing users before password is persisted)
     const [showUnlockDialog, setShowUnlockDialog] = useState(false);
+    const [remember, setRemember] = useState(true);
     const [unlockMasterKey, setUnlockMasterKey] = useState('');
     const [showUnlockMasterKey, setShowUnlockMasterKey] = useState(false);
     const [isUnlocking, setIsUnlocking] = useState(false);
@@ -458,19 +459,20 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
     }, [subscribeToEvents]);
 
     // If we have a master key but we're still locked (e.g. older installs),
-    // prompt once and persist the password via safeStorage.
+    // Android has an explicit unlock button, so do not re-prompt on manual lock.
     useEffect(() => {
         if (sync.securityState !== 'LOCKED') {
             setShowUnlockDialog(false);
             return;
         }
+        if (window.__netcattyMobileMode && !remember) return;
         if (!sync.hasAnyConnectedProvider && !sync.autoSyncEnabled) {
             return;
         }
 
         const t = setTimeout(() => setShowUnlockDialog(true), 500);
         return () => clearTimeout(t);
-    }, [sync.securityState, sync.hasAnyConnectedProvider, sync.autoSyncEnabled]);
+    }, [sync.securityState, sync.hasAnyConnectedProvider, sync.autoSyncEnabled, remember]);
 
     // Connect GitHub (disconnect others first - single provider only)
     const handleConnectGitHub = async () => {
@@ -927,6 +929,29 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
             {window.__netcattyMobileMode && <p data-testid="cloud-pull-only" className="text-sm text-muted-foreground">
                 {/^zh/i.test(navigator.language) ? '云端仅拉取恢复：不上传、不合并回写、不创建目录、不删除远端备份。SFTP 仍可正常双向操作。' : 'Cloud is pull / restore only: no uploads, merge writes, directory creation or remote backup deletion. SFTP remains bidirectional.'}
             </p>}
+            {window.__netcattyMobileMode && (
+                <div className="flex flex-wrap gap-2">
+                    {!sync.isUnlocked && (
+                        <Button size="sm" onClick={() => setShowUnlockDialog(true)}>
+                            {t('cloudSync.unlock.title')}
+                        </Button>
+                    )}
+                    <Button size="sm" variant="outline" onClick={() => {
+                        setRemember(false);
+                        setUnlockMasterKey('');
+                        setUnlockError(null);
+                        setShowUnlockMasterKey(false);
+                        setCurrentMasterKey('');
+                        setNewMasterKey('');
+                        setConfirmNewMasterKey('');
+                        sync.lock();
+                    }}>
+                        {sync.isUnlocked
+                            ? (/^zh/i.test(navigator.language) ? '锁定并忘记本机同步密钥' : 'Lock and forget sync key on this device')
+                            : (/^zh/i.test(navigator.language) ? '忘记本机同步密钥' : 'Forget saved sync key')}
+                    </Button>
+                </div>
+            )}
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-full bg-green-500/10 flex items-center justify-center">
@@ -1015,6 +1040,8 @@ const SyncDashboard: React.FC<SyncDashboardProps> = ({
             <CloudSyncDialogs
                 t={t}
                 sync={sync}
+                remember={remember}
+                setRemember={setRemember}
                 showGitHubModal={showGitHubModal}
                 gitHubUserCode={gitHubUserCode}
                 gitHubVerificationUri={gitHubVerificationUri}

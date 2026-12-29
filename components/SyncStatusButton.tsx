@@ -115,6 +115,7 @@ interface SyncStatusButtonProps {
     onOpenSettings?: () => void;
     onSyncNow?: () => Promise<void>; // Callback to trigger sync with current data
     className?: string;
+    showLabel?: boolean;
     style?: React.CSSProperties;
 }
 
@@ -122,6 +123,7 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
     onOpenSettings,
     onSyncNow,
     className,
+    showLabel,
     style,
 }) => {
     const { t } = useI18n();
@@ -199,9 +201,10 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
                                 "h-7 w-7 relative app-no-drag top-tab-utility-btn",
                                 className
                             )}
+                            data-section="top-tabs-sync"
                             style={style}
                         >
-                            {getButtonIcon()}
+                            {getButtonIcon()}{showLabel && t('sync.cloudSync')}
 
                             {overallStatus !== 'none' && (
                                 <StatusIndicator
@@ -218,7 +221,7 @@ export const SyncStatusButton: React.FC<SyncStatusButtonProps> = ({
 
             <PopoverContent
                 key={syncStateKey}
-                className="w-80 p-0"
+                className={cn("w-80 p-0", showLabel && "max-w-[calc(100vw-16px)]")}
                 align="end"
                 sideOffset={8}
             >

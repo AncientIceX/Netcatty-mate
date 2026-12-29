@@ -5,7 +5,7 @@ import { readFileSync, existsSync, statSync, mkdirSync, writeFileSync } from 'no
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { webcrypto } from 'node:crypto';
+import { webcrypto, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { createServer } from 'node:http';
 registerHooks({ resolve(specifier, context, next) {
   if (specifier.startsWith('.')) {
@@ -73,14 +73,77 @@ const server=createServer((req,res)=>{
  res.writeHead(req.method==='PROPFIND'?207:200);res.end(req.method==='PROPFIND'?'<multistatus/>':raw);
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const win={innerWidth:412,setTimeout,clearTimeout,dispatchEvent(){},open(){}};
-const transport=async(id,url,method,headers)=>{try{const r=await fetch(url,{method,headers:JSON.parse(headers),redirect:'manual'});win.__onNativeEvent('async_response',Buffer.from(JSON.stringify({reqId:id,ok:r.ok,status:r.status,data:await r.text()})).toString('base64'));}catch(e){throw e;}};
-win.NativeBridge={getHomeDirSync:()=>'/fixture',cloudReadFetchAsync:transport};
-const context=vm.createContext({window:win,navigator:{userAgent:'Android',language:'zh-CN'},document:{documentElement:{setAttribute(){}},querySelector(){return null;}},localStorage:{getItem(){return null;},setItem(){}},crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,URL,URLSearchParams,atob,btoa,console,queueMicrotask});
-vm.runInContext(stripTypeScriptTypes(readFileSync(process.env.BRIDGE_SOURCE||'infrastructure/mobile/androidBridgePolyfill.ts','utf8').replace(/export function /g,'function '))+'\ninstallAndroidBridgePolyfill();',context);
+// Rebuild the JS realm, window and native facade; only device key and WebView
+// storage survive. Node AES-GCM stands in for the synchronous CredentialCipher.
+const deviceKey = randomBytes(32), disk = new Map();
+const prefix = 'enc:v1:android-keystore:';
+let seals = 0;
+function credentialsEncrypt(text) {
+ seals++;
+ const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', deviceKey, iv);
+ cipher.setAAD(Buffer.from(prefix));
+ return prefix + Buffer.concat([iv, cipher.update(text, 'utf8'), cipher.final(), cipher.getAuthTag()]).toString('base64');
+}
+function credentialsDecrypt(text) {
+ if (!text.startsWith(prefix)) return text.slice('enc:v1:'.length); // legacy migration
+ const buf = Buffer.from(text.slice(prefix.length), 'base64');
+ const cipher = createDecipheriv('aes-256-gcm', deviceKey, buf.subarray(0,12));
+ cipher.setAAD(Buffer.from(prefix));
+ cipher.setAuthTag(buf.subarray(-16));
+ return Buffer.concat([cipher.update(buf.subarray(12,-16)), cipher.final()]).toString('utf8');
+}
+const storage = {
+ getItem: k => disk.get(k) ?? null, removeItem: k => disk.delete(k),
+ setItem(k,v) {
+   assert.ok(!keys.some(key => v.includes(key)), 'plaintext written');
+   disk.set(k,v);
+ },
+};
+function boot(native = {}, localStorage = storage) {
+ const win={innerWidth:412,setTimeout,clearTimeout,dispatchEvent(){},open(){}};
+ const transport=async(id,url,method,headers)=>{try{const r=await fetch(url,{method,headers:JSON.parse(headers),redirect:'manual'});win.__onNativeEvent('async_response',Buffer.from(JSON.stringify({reqId:id,ok:r.ok,status:r.status,data:await r.text()})).toString('base64'));}catch(e){throw e;}};
+ win.NativeBridge={getHomeDirSync:()=>'/fixture',cloudReadFetchAsync:transport,credentialsEncrypt,credentialsDecrypt,...native};
+ const context=vm.createContext({window:win,navigator:{userAgent:'Android',language:'zh-CN'},document:{documentElement:{setAttribute(){}},querySelector(){return null;}},localStorage,crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,URL,URLSearchParams,atob,btoa,console,queueMicrotask});
+ vm.runInContext(stripTypeScriptTypes(readFileSync(process.env.BRIDGE_SOURCE||'infrastructure/mobile/androidBridgePolyfill.ts','utf8').replace(/export function /g,'function '))+'\ninstallAndroidBridgePolyfill();',context);
+ return win.netcatty;
+}
 try {
- const api=win.netcatty;
- await api.cloudSyncSetSessionPassword(keys[1]);
+ const first = boot();
+ assert.equal(await first.cloudSyncGetSessionPassword(), null);
+ assert.equal(await first.cloudSyncSetSessionPassword(keys[1], true), true);
+ const slot = [...disk.keys()].find(k => disk.get(k).startsWith(prefix));
+ assert.ok(slot);
+ const api = boot();
+ const configKey = await mobile.createMasterKeyConfig(keys[1]);
+ const security = load('infrastructure/services/cloudSync/stateAndSecurityMethods.ts', ['unlockImpl','lockImpl'], {EncryptionService:mobile});
+ let generation = 0;
+ const stateManager = {
+   state: {securityState:'LOCKED', masterKeyConfig:configKey}, emit(){},
+   getSyncSecurityGeneration:()=>generation, bumpSyncSecurityGeneration:()=>generation++,
+ };
+ const pending = security.unlockImpl.call(stateManager, keys[1]);
+ security.lockImpl.call(stateManager);
+ await assert.rejects(pending, /changed while unlocking/);
+ assert.equal(stateManager.state.securityState, 'LOCKED');
+ // Run the real startup hook effects twice (two mounted consumers).
+ const { useCloudSyncAutoUnlock } = load('application/state/useCloudSyncAutoUnlock.ts', ['useCloudSyncAutoUnlock'], {
+   useState: v => [v, () => {}], useEffect: effect => effect(),
+ });
+ let attempts = 0;
+ const ready = Promise.withResolvers();
+ const input = { securityState:'LOCKED', masterKeyIdentity:JSON.stringify(configKey), bridge:api,
+   manager:{ async unlock(password) {
+     attempts++;
+     ready.resolve(security.unlockImpl.call(stateManager, password));
+     return true;
+   } },
+ };
+ useCloudSyncAutoUnlock(input);
+ useCloudSyncAutoUnlock(input);
+ assert.ok(await ready.promise);
+ assert.equal(stateManager.state.securityState, 'UNLOCKED');
+ assert.equal(attempts, 1);
+ assert.equal(seals, 1);
  assert.equal(await api.cloudSyncGetSessionPassword(),keys[1]);
  const config={endpoint:`http://127.0.0.1:${server.address().port}/dav`,authType:'basic',username:'fixture-user',password:'fixture-webdav-password'};
  await api.cloudSyncWebdavInitialize(config);
@@ -100,7 +163,37 @@ try {
  raw=JSON.stringify(vault).slice(0,-8);
  await assert.rejects(managerApi.downloadFromProviderImpl.call(m,'webdav'),/Download failed/);
  await assert.rejects(api.cloudSyncWebdavDownload(config));
- await api.cloudSyncClearSessionPassword();assert.equal(await api.cloudSyncGetSessionPassword(),null);
+ assert.equal(await api.cloudSyncClearSessionPassword(), true);
+ assert.equal(await api.cloudSyncGetSessionPassword(), null);
+ assert.equal(await boot().cloudSyncGetSessionPassword(), null);
+ assert.equal(await api.cloudSyncSetSessionPassword(keys[0]), true);
+ assert.equal(await api.cloudSyncSetSessionPassword(keys[1], false), true);
+ assert.equal(await api.cloudSyncGetSessionPassword(), keys[1]);
+ assert.equal(await boot().cloudSyncGetSessionPassword(), null);
+ assert.equal(await api.cloudSyncSetSessionPassword(keys[0]), true);
+ assert.equal(await api.cloudSyncSetSessionPassword(keys[1]), true);
+ assert.equal(await boot().cloudSyncGetSessionPassword(), keys[1]);
+ const sealed = disk.get(slot);
+ const failedClear = boot({}, {...storage, removeItem(){ throw Error('denied'); }});
+ assert.equal(await failedClear.cloudSyncGetSessionPassword(), keys[1]);
+ assert.equal(await failedClear.cloudSyncClearSessionPassword(), false);
+ assert.equal(await failedClear.cloudSyncGetSessionPassword(), null);
+ assert.equal(await boot({credentialsDecrypt: () => ''}).cloudSyncGetSessionPassword(), null);
+ assert.equal(await boot({credentialsDecrypt: undefined}).cloudSyncGetSessionPassword(), null);
+ disk.set(slot, sealed.slice(0,-8));
+ assert.equal(await boot().cloudSyncGetSessionPassword(), null);
+ disk.set(slot, 'enc:v1:cloud-sync-password:v1:' + keys[1]);
+ assert.equal(await boot().cloudSyncGetSessionPassword(), null);
+ disk.set(slot, credentialsEncrypt('unrelated provider credential'));
+ assert.equal(await boot().cloudSyncGetSessionPassword(), null);
+ for (const badEncrypt of [undefined, () => '', text => 'enc:v1:' + text]) {
+   disk.set(slot, sealed);
+   const unavailable = boot({credentialsEncrypt: badEncrypt});
+   assert.equal(await unavailable.cloudSyncSetSessionPassword(keys[0]), false);
+   assert.equal(await unavailable.cloudSyncGetSessionPassword(), keys[0]);
+   assert.equal(await boot().cloudSyncGetSessionPassword(), null);
+ }
+ results.push('cold bridge auto-unlock once; rotation, forget, session only, damaged ciphertext, failed clear and unavailable Keystore');
  assert.ok(requests.every(r=>['GET','HEAD','PROPFIND'].includes(r.method)&&r.authenticated));
  results.push('real loopback GET/PROPFIND; WebDAV credentials distinct from encryption key; session exact save/read/clear; trailing-byte restore; truncated JSON rejected');
  mkdirSync('cloud-read-results',{recursive:true});

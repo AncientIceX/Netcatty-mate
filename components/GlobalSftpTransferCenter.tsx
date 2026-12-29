@@ -813,7 +813,7 @@ function TransferList({ tasks, childrenByParent, empty }: {
   );
 }
 
-export function GlobalSftpTransferCenter() {
+export function GlobalSftpTransferCenter({ showLabel = false }: { showLabel?: boolean } = {}) {
   const { t } = useI18n();
   // Badge is a stable store snapshot (identity unchanged on pure progress).
   // Full task list is only needed while the popover is open — when closed,
@@ -866,7 +866,7 @@ export function GlobalSftpTransferCenter() {
               aria-label={t("sftp.transferCenter.title")}
               data-section="global-sftp-transfer-toggle"
             >
-              <ArrowDownUp size={15} />
+              <ArrowDownUp size={15} />{showLabel && t("sftp.transferCenter.title")}
               {badge.count > 0 && (
                 <span className="absolute -right-0.5 -top-0.5 flex min-h-3 min-w-3 items-center justify-center rounded-full bg-primary px-0.5 text-[8px] leading-3 text-primary-foreground">
                   {badge.count > 99 ? "99+" : badge.count}

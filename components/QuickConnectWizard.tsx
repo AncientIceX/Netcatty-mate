@@ -678,7 +678,7 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center"
     >
       <div
-        className="w-[560px] max-w-[90vw] bg-background border border-border rounded-2xl animate-in fade-in-0 zoom-in-95 duration-200"
+        className="w-[560px] max-w-[90vw] max-h-[94vh] supports-[height:100dvh]:max-h-[94dvh] overflow-y-auto overscroll-contain break-words bg-background border border-border rounded-2xl animate-in fade-in-0 zoom-in-95 duration-200"
         style={{
           boxShadow:
             "0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 12px 24px -8px rgba(0, 0, 0, 0.15)",
@@ -729,7 +729,7 @@ const QuickConnectWizard: React.FC<QuickConnectWizardProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-border/50 flex items-center justify-between">
+        <div className="px-4 sm:px-6 py-4 border-t border-border/50 flex flex-wrap items-center justify-between gap-2 [&>div]:flex-wrap">
           <Button
             variant="secondary"
             onClick={step === "protocol" ? onClose : handleBack}

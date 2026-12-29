@@ -9,15 +9,32 @@ import { ToolResultDedup } from '../infrastructure/ai/harness/toolResultDedup.ts
 
 const writes = [];
 const window = { innerWidth: 412, setTimeout, clearTimeout, __createAndroidPrivacyService: createAndroidPrivacyService,
-  NativeBridge: { getHomeDirSync: () => '/sandbox', sshExecOnSession(reqId, sid, config, command) {
-    writes.push([sid, config, command]);
-    window.__onNativeEvent('async_response', Buffer.from(JSON.stringify({ reqId, success: true, stdout: 'fixture-ok', exitCode: 0 })).toString('base64'));
-  } } };
+  NativeBridge: { getHomeDirSync: () => '/sandbox',
+    sshExecOnSession() { assert.fail('Independent SSH exec forbidden'); },
+    connectSshSession(reqId, json) {
+      const {sessionId} = JSON.parse(json);
+      window.__onNativeEvent('ssh_connected', Buffer.from(JSON.stringify({reqId, sessionId})).toString('base64'));
+    },
+    writeAiSshPty(id, connection, token, encoded, interrupt) {
+      assert.equal(interrupt, false);
+      const line = Buffer.from(encoded, 'base64').toString();
+      assert.match(line, /printf fixture-ok/);
+      writes.push(id);
+      output(id, `${line}\n\x1b]6339;${token}B\x07fixture-ok\x1b]6339;${token}E0\x07$ `);
+      return true;
+    }
+  } };
+function output(id, data) { window.__onTerminalBytesB64(id, Buffer.from(data).toString('base64')); }
 const realm = vm.createContext({ window, document: { documentElement: { setAttribute() {} } }, navigator: { userAgent: 'Android' },
   localStorage: { getItem: () => null, setItem() {} }, TextEncoder, TextDecoder, crypto, URL, URLSearchParams, atob, btoa, console, queueMicrotask });
 const source = readFileSync(process.env.BRIDGE_SOURCE || 'infrastructure/mobile/androidBridgePolyfill.ts', 'utf8');
 vm.runInContext(stripTypeScriptTypes(source.replace(/export function /g, 'function ')) + '\ninstallAndroidBridgePolyfill();', realm);
 const bridge = window.netcatty;
+for (const sessionId of ['alpha', 'beta', 'gamma']) {
+  await bridge.startSSHSession({sessionId});
+  bridge.onSessionData(sessionId, () => {});
+  output(sessionId, '$ ');
+}
 const make = (sessionId) => ({sessionId, label: sessionId, protocol: 'ssh', connected: true, hostname: 'test.example', hostId: 'same',
   password: 'never-export', hostChain: [{hostId: 'jump', privateKey: 'never-export'}]});
 let sessions = [make('alpha'), {...make('beta'), connected: false}, make('')];
@@ -49,7 +66,7 @@ assert.equal(changed.hosts[0].connected,true);
 assert.equal(changed.hosts[1].sessionId,'delta');
 assert.match((await exec(call,'alpha')).error,/scope/);
 assert.equal((await exec(call,'beta')).exitCode,0);
-assert.deepEqual(writes,[['alpha','','printf fixture-ok'],['beta','','printf fixture-ok']]);
+assert.deepEqual(writes, ['alpha','beta']);
 sessions=[];
 assert.equal((await call('get_environment')).hostCount,0);
 assert.equal((await bridge.aiCapability('netcatty/unknown',{},'one')).ok,false);

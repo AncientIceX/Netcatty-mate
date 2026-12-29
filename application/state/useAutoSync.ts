@@ -429,8 +429,10 @@ export const useAutoSync = (config: AutoSyncConfig) => {
         const bridge = netcattyBridge.get();
         const sessionPassword = await bridge?.cloudSyncGetSessionPassword?.();
         if (sessionPassword) {
-          const ok = await sync.unlock(sessionPassword);
-          if (!ok) {
+          // This is a replay, not manual input. Never re-save a session-only key.
+          const mobile = typeof window !== 'undefined' && window.__netcattyMobileMode;
+          const ok = mobile ? await manager.unlock(sessionPassword) : await sync.unlock(sessionPassword);
+          if (!ok && !mobile) {
             void bridge?.cloudSyncClearSessionPassword?.();
           }
         }
@@ -715,9 +717,8 @@ export const useAutoSync = (config: AutoSyncConfig) => {
     };
     try {
       if (typeof window !== 'undefined' && (window as any).__netcattyMobileMode) {
-        // Always inspect/download on mobile, even if the old anchor matches
-        // or the local vault is empty. Never enter legacy push/migration paths.
-        startupConsistent = await syncNowRef.current({ trigger: 'manual', notifyOnFailure });
+        // Restoring a remembered key is not consent to a manual pull.
+        startupConsistent = await syncNowRef.current({ trigger: 'auto', notifyOnFailure });
         return;
       }
       if (currentConvergentConfig.initialized && currentConvergentConfig.enabled) {
@@ -1226,6 +1227,7 @@ export const useAutoSync = (config: AutoSyncConfig) => {
   useEffect(() => {
     if (!enabled) return;
     if (convergentSyncPaused) return;
+    if (typeof window !== 'undefined' && (window as any).__netcattyMobileMode && !sync.autoSyncEnabled) return;
     if (
       !sync.hasAnyConnectedProvider ||
       !sync.isUnlocked ||
@@ -1280,7 +1282,7 @@ export const useAutoSync = (config: AutoSyncConfig) => {
       cancelled = true;
       if (timerId) clearTimeout(timerId);
     };
-  }, [convergentSyncPaused, enabled, sync.hasAnyConnectedProvider, sync.isUnlocked, config.startupReady]);
+  }, [convergentSyncPaused, enabled, sync.hasAnyConnectedProvider, sync.isUnlocked, sync.autoSyncEnabled, config.startupReady]);
 
   const runRuntimeRemoteCheck = useCallback(async (options?: { force?: boolean }) => {
     if (!enabled) return;

@@ -31,6 +31,7 @@ export interface TopTabsQuickControlsProps {
   windowOpacity: number;
   setWindowOpacity: (opacity: number) => void;
   className?: string;
+  showLabel?: boolean;
   style?: React.CSSProperties;
 }
 
@@ -44,6 +45,7 @@ export const TopTabsQuickControls: React.FC<TopTabsQuickControlsProps> = ({
   windowOpacity,
   setWindowOpacity,
   className,
+  showLabel,
   style,
 }) => {
   const { t } = useI18n();
@@ -81,7 +83,7 @@ export const TopTabsQuickControls: React.FC<TopTabsQuickControlsProps> = ({
               aria-label={t('topTabs.controlPanel')}
               data-section="top-tabs-quick-controls"
             >
-              <SlidersHorizontal size={16} />
+              <SlidersHorizontal size={16} />{showLabel && t('topTabs.controlPanel')}
             </Button>
           </PopoverTrigger>
         </TooltipTrigger>

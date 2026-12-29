@@ -11,7 +11,7 @@ import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { toast } from '../ui/toast';
-import { ConflictModal, GitHubDeviceFlowModal } from './CloudSyncControls';
+import { ConflictModal, GitHubDeviceFlowModal, RememberSyncKey } from './CloudSyncControls';
 
 type SyncController = ReturnType<typeof useCloudSync>;
 type TextValues = Record<string, string | number>;
@@ -37,6 +37,8 @@ type HistoryPreview = {
 interface CloudSyncDialogsProps {
   t: Translate;
   sync: SyncController;
+  remember: boolean;
+  setRemember: BooleanSetter;
   showGitHubModal: boolean;
   gitHubUserCode: string;
   gitHubVerificationUri: string;
@@ -147,6 +149,8 @@ interface CloudSyncDialogsProps {
 export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
   t,
   sync,
+  remember,
+  setRemember,
   showGitHubModal,
   gitHubUserCode,
   gitHubVerificationUri,
@@ -635,7 +639,9 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
                     <DialogHeader>
                         <DialogTitle>{t('cloudSync.changeKey.title')}</DialogTitle>
                         <DialogDescription>
-                            {t('cloudSync.changeKey.desc')}
+                            {window.__netcattyMobileMode
+                                ? (/^zh/i.test(navigator.language) ? '只更改本机密钥，不会修改云端备份。请与云端备份的密钥保持一致。' : 'Changes only the local key. Use the key that matches the cloud backup; the backup will not be changed.')
+                                : t('cloudSync.changeKey.desc')}
                         </DialogDescription>
                     </DialogHeader>
 
@@ -681,6 +687,7 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
                             {t('cloudSync.changeKey.showKeys')}
                         </label>
 
+                        <RememberSyncKey checked={remember} onChange={setRemember} disabled={isChangingKey} />
                         {changeKeyError && (
                             <p className="text-sm text-red-500">{changeKeyError}</p>
                         )}
@@ -711,7 +718,7 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
                                 }
 
                                 let payloadForReencrypt: SyncPayload | null = null;
-                                if (sync.hasAnyConnectedProvider) {
+                                if (!window.__netcattyMobileMode && sync.hasAnyConnectedProvider) {
                                     const payload = await onBuildPayload();
                                     if (!ensureSyncablePayload(payload)) {
                                         setChangeKeyError(t('sync.credentialsUnavailable'));
@@ -722,7 +729,7 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
 
                                 setIsChangingKey(true);
                                 try {
-                                    const ok = await sync.changeMasterKey(currentMasterKey, newMasterKey);
+                                    const ok = await sync.changeMasterKey(currentMasterKey, newMasterKey, remember);
                                     if (!ok) {
                                         setChangeKeyError(t('cloudSync.changeKey.incorrectCurrent'));
                                         return;
@@ -757,7 +764,9 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
                     <DialogHeader>
                         <DialogTitle>{t('cloudSync.unlock.title')}</DialogTitle>
                         <DialogDescription>
-                            {t('cloudSync.unlock.desc')}
+                            {window.__netcattyMobileMode
+                                ? (/^zh/i.test(navigator.language) ? '输入同步密钥以解锁本机。' : 'Enter the sync key to unlock this device.')
+                                : t('cloudSync.unlock.desc')}
                         </DialogDescription>
                     </DialogHeader>
 
@@ -783,6 +792,7 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
                             {t('cloudSync.unlock.showKey')}
                         </label>
 
+                        <RememberSyncKey checked={remember} onChange={setRemember} disabled={isUnlocking} />
                         {unlockError && (
                             <p className="text-sm text-red-500">{unlockError}</p>
                         )}
@@ -805,7 +815,7 @@ export const CloudSyncDialogs: React.FC<CloudSyncDialogsProps> = ({
                                 }
                                 setIsUnlocking(true);
                                 try {
-                                    const ok = await sync.unlock(unlockMasterKey);
+                                    const ok = await sync.unlock(unlockMasterKey, remember);
                                     if (!ok) {
                                         setUnlockError(t('cloudSync.unlock.incorrect'));
                                         return;

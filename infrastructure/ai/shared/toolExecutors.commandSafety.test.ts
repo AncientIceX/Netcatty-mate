@@ -40,6 +40,23 @@ test('unknown remote shell defers shell-specific defaults to the live bridge', a
   assert.deepEqual(calls, [{ sessionId: 'ssh-ps', command }]);
 });
 
+test('Android applies POSIX safety with unknown shell and rejects disconnected or non-shell targets', async () => {
+  const { deps, calls } = createDeps();
+  const mobile = { ...deps, bridge: { ...deps.bridge, cattyLocalSshScope: true } };
+  const invoke = (command: string) => executeTerminalExecute(mobile, { sessionId: 'ssh-ps', command });
+  assert.equal((await invoke('echo $(whoami)')).ok, false);
+  const session = deps.context.sessions[0];
+  session.connected = false;
+  assert.equal((await invoke('pwd')).ok, false);
+  session.connected = true;
+  session.protocol = 'local';
+  assert.equal((await invoke('pwd')).ok, false);
+  session.protocol = 'ssh';
+  session.shellType = 'powershell';
+  assert.equal((await invoke('pwd')).ok, false);
+  assert.equal(calls.length, 0);
+});
+
 test('known POSIX shell still blocks command substitution before IPC', async () => {
   const { deps, calls } = createDeps('posix');
   const result = await executeTerminalExecute(deps, {

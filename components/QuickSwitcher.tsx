@@ -521,7 +521,7 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
 
   return (
     <div
-      className="fixed inset-x-0 top-12 z-50 flex justify-center pt-2"
+      className="fixed inset-x-0 top-12 [@media(max-height:420px)]:top-0 z-50 flex justify-center pt-2"
       style={{ pointerEvents: "none" }}
     >
       <div
@@ -586,7 +586,7 @@ const QuickSwitcherInner: React.FC<QuickSwitcherProps> = ({
             ref={listRef}
             items={visualRows}
             getItemHeight={getRowHeight}
-            className="h-full max-h-[min(360px,calc(100vh-14rem))]"
+            className="h-full max-h-[min(360px,calc(100vh-14rem))] [@media(max-height:420px)]:max-h-[clamp(44px,calc(100vh-8rem),360px)]"
             overscan={8}
             getItemKey={(row) => row.key}
             renderItem={(row) => {
