@@ -52,6 +52,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npx patch-package
+          npm run build:plugin-runtime-deps
           git show v3.3.3:infrastructure/mobile/androidBridgePolyfill.ts > "$RUNNER_TEMP/old-catty-scope.ts"
           if BRIDGE_SOURCE="$RUNNER_TEMP/old-catty-scope.ts" node --import tsx scripts/mobile-catty-scope.mjs > "$RUNNER_TEMP/old-catty.log" 2>&1; then
             echo 'Expected old unsupported environment'; exit 1
